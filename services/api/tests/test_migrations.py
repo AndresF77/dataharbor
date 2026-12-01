@@ -33,6 +33,8 @@ def test_upgrade_creates_workspaces(database_url):
         "freshness_rules",
         "quality_rules",
         "quality_results",
+        "lineage_imports",
+        "lineage_edges",
     } <= tables(database_url)
 
 

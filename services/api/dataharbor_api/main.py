@@ -16,6 +16,7 @@ from dataharbor_api import (
     freshness,
     health,
     landing,
+    lineage,
     pipelines,
     quality,
     workspaces,
@@ -73,4 +74,5 @@ def create_app(
     app.include_router(freshness.workspace_router)
     app.include_router(quality.dataset_router)
     app.include_router(quality.workspace_router)
+    app.include_router(lineage.router)
     return app

@@ -68,6 +68,10 @@ export DATAHARBOR_DATABASE_URL=postgresql+psycopg://dataharbor:<POSTGRES_PASSWOR
 | `PUT …/quality-rules/{rule_id}`, `DELETE …/quality-rules/{rule_id}` | Replace (current `version`) or remove a rule (engineer+); past results stay |
 | `POST …/files/{file_id}/quality-checks` | Run the enabled rules on a landed file and record the results (engineer+) |
 | `GET …/datasets/{dataset_id}/quality-results`, `GET /v1/workspaces/{id}/quality-results` | Result history, newest first, with filters (viewer+) |
+| `POST /v1/workspaces/{id}/lineage/imports` | Import a dbt `manifest.json` (raw request body, up to 20 MiB) as the current lineage (engineer+) |
+| `GET /v1/workspaces/{id}/lineage/imports` | Import history, newest first; `limit` 1–100 (viewer+) |
+| `GET /v1/workspaces/{id}/lineage` | Current lineage graph: matched datasets and their edges (viewer+) |
+| `GET /v1/workspaces/{id}/datasets/{dataset_id}/lineage` | Datasets upstream and/or downstream of one dataset with their distance; `direction`, `depth` 1–10 (viewer+) |
 
 ## Authentication and roles
 
@@ -329,6 +333,46 @@ History endpoints return the newest results first and filter by `status`
 (repeatable), `severity`, `business_date`, `limit` (1–200), and on the
 dataset route also `rule_id` and `landed_file_id`.
 
+## Lineage
+
+Lineage comes from the dbt project's `manifest.json` (written by `dbt parse`
+or any dbt build into `services/worker/dbt/target/`), not from guesses:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data-binary @services/worker/dbt/target/manifest.json \
+  http://127.0.0.1:8000/v1/workspaces/$WORKSPACE/lineage/imports
+```
+
+Manifest schemas v10–v12 (dbt 1.6–1.9) are read. Only relations count —
+models, seeds, snapshots and sources; tests, macros and exposures are
+ignored. Each relation maps to a dataset name:
+
+| dbt relation | Dataset name |
+|---|---|
+| model, seed, snapshot | its `name` (`stg_orders`) |
+| source | `<source_name>_<table>` (`raw.orders` → `raw_orders`) |
+| either, with `meta: {dataharbor_dataset: …}` | that name |
+
+Relations are matched to registered datasets by name. Every dependency the
+manifest declares (`depends_on.nodes`) between two matched datasets becomes
+an edge; relations without a dataset are listed as `unmatched` and their
+edges are left out. A manifest that is not JSON, has another schema, refers
+to a missing node, maps two relations to one name or contains a cycle is
+refused with `422` and nothing is stored.
+
+Each import gets the next `sequence`; the highest is the current graph and
+fully replaces the previous one (history stays). Importing the same bytes
+while the matches are unchanged returns the current import with
+`replayed: true` (`200`); after registering a dataset, the same manifest
+creates a new import that includes it. Concurrent imports are serialised per
+workspace. Logs carry the manifest's SHA-256 and counts only.
+
+`GET …/datasets/{id}/lineage?direction=upstream|downstream|both&depth=3`
+walks the current graph breadth-first and lists each dataset with its
+shortest `distance`, the edges between the datasets shown, `in_manifest`,
+and `truncated` when more datasets lie beyond `depth`.
+
 ## Demo data
 
 Seed a demo workspace (`acme-analytics`) with one synthetic user per role,
@@ -380,7 +424,8 @@ the run history. `0007` adds the run-history index; rolling it back drops
 the index only. `0008` adds `freshness_rules`; rolling it back drops the
 rules only (datasets keep their SLA). `0009` adds `quality_rules` and
 `quality_results`; rolling it back drops the rules and their result
-history only.
+history only. `0010` adds `lineage_imports` and `lineage_edges`; rolling it
+back drops the lineage history only.
 
 ## Tests
 

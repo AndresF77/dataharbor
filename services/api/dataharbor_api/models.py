@@ -522,3 +522,70 @@ class QualityResult(Base):
     evaluated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class LineageImport(Base):
+    """One dbt manifest imported into a workspace. The highest `sequence` is the current lineage.
+
+    `nodes` lists every relation the manifest declared — `unique_id`,
+    `resource_type`, `dataset_name` and the matched `dataset_id` (null when no
+    dataset with that name is registered) — so an import can be audited later.
+    """
+
+    __tablename__ = "lineage_imports"
+    __table_args__ = (
+        CheckConstraint("length(manifest_sha256) = 64", name="manifest_sha256_length"),
+        CheckConstraint("schema_version >= 1", name="schema_version_positive"),
+        CheckConstraint(
+            "node_count >= 0 AND matched_count >= 0 AND matched_count <= node_count "
+            "AND edge_count >= 0",
+            name="counts_valid",
+        ),
+        CheckConstraint("sequence >= 1", name="sequence_positive"),
+        UniqueConstraint("workspace_id", "sequence"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    sequence: Mapped[int] = mapped_column(Integer)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    schema_version: Mapped[int] = mapped_column(Integer)
+    dbt_version: Mapped[str] = mapped_column(String(32))
+    project_name: Mapped[str] = mapped_column(String(120))
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    node_count: Mapped[int] = mapped_column(Integer)
+    matched_count: Mapped[int] = mapped_column(Integer)
+    edge_count: Mapped[int] = mapped_column(Integer)
+    nodes: Mapped[list] = mapped_column(JSON)
+    imported_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class LineageEdge(Base):
+    """A dependency between two registered datasets, as declared in one import's manifest."""
+
+    __tablename__ = "lineage_edges"
+    __table_args__ = (
+        CheckConstraint("upstream_dataset_id <> downstream_dataset_id", name="not_self"),
+        UniqueConstraint("import_id", "upstream_dataset_id", "downstream_dataset_id"),
+        Index("ix_lineage_edges_downstream", "import_id", "downstream_dataset_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    import_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("lineage_imports.id", ondelete="CASCADE")
+    )
+    upstream_dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="CASCADE"), index=True
+    )
+    downstream_dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="CASCADE"), index=True
+    )
+    upstream_node: Mapped[str] = mapped_column(String(255))
+    downstream_node: Mapped[str] = mapped_column(String(255))
