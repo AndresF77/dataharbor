@@ -1,8 +1,14 @@
 import type {
+  Dataset,
+  DatasetFreshnessDetail,
+  DatasetLineage,
   DatasetPage,
   FreshnessList,
   Layer,
   Member,
+  QualityResult,
+  QualityRule,
+  ResultStatus,
   Workspace,
 } from "./types";
 
@@ -99,4 +105,79 @@ export function listDatasets(
 
 export function workspaceFreshness(token: string, workspaceId: string, signal?: AbortSignal) {
   return getJson<FreshnessList>(`${ws(workspaceId)}/freshness`, token, signal);
+}
+
+const ds = (workspaceId: string, datasetId: string) =>
+  `${ws(workspaceId)}/datasets/${encodeURIComponent(datasetId)}`;
+
+export function getDataset(token: string, workspaceId: string, datasetId: string, signal?: AbortSignal) {
+  return getJson<Dataset>(ds(workspaceId, datasetId), token, signal);
+}
+
+/** The dataset's freshness, or `null` when it has no freshness rule (the API answers 404). */
+export async function datasetFreshness(
+  token: string,
+  workspaceId: string,
+  datasetId: string,
+  signal?: AbortSignal,
+): Promise<DatasetFreshnessDetail | null> {
+  try {
+    return await getJson<DatasetFreshnessDetail>(
+      `${ds(workspaceId, datasetId)}/freshness`,
+      token,
+      signal,
+    );
+  } catch (error) {
+    // The dataset itself is loaded separately, so a 404 here can only mean "no rule".
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export function lineagePath(workspaceId: string, datasetId: string, depth: number): string {
+  return `${ds(workspaceId, datasetId)}/lineage?${new URLSearchParams({ depth: String(depth) })}`;
+}
+
+export function datasetLineage(
+  token: string,
+  workspaceId: string,
+  datasetId: string,
+  depth: number,
+  signal?: AbortSignal,
+) {
+  return getJson<DatasetLineage>(lineagePath(workspaceId, datasetId, depth), token, signal);
+}
+
+export function listQualityRules(
+  token: string,
+  workspaceId: string,
+  datasetId: string,
+  signal?: AbortSignal,
+) {
+  return getJson<{ items: QualityRule[] }>(`${ds(workspaceId, datasetId)}/quality-rules`, token, signal);
+}
+
+export function qualityResultsPath(
+  workspaceId: string,
+  datasetId: string,
+  status: ResultStatus | null,
+  limit: number,
+): string {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (status) params.set("status", status);
+  return `${ds(workspaceId, datasetId)}/quality-results?${params}`;
+}
+
+export function listQualityResults(
+  token: string,
+  workspaceId: string,
+  datasetId: string,
+  query: { status: ResultStatus | null; limit: number },
+  signal?: AbortSignal,
+) {
+  return getJson<{ items: QualityResult[] }>(
+    qualityResultsPath(workspaceId, datasetId, query.status, query.limit),
+    token,
+    signal,
+  );
 }

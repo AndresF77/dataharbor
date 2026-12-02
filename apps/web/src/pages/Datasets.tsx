@@ -7,7 +7,7 @@ import {
   listMembers,
   workspaceFreshness,
 } from "../api/client";
-import { LAYERS, type Dataset, type DatasetFreshness } from "../api/types";
+import { LAYERS, type Dataset, type DatasetFreshness, type Layer } from "../api/types";
 import { useSession } from "../auth/session";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { FreshnessBadge } from "../components/FreshnessBadge";
@@ -21,6 +21,8 @@ type Pages =
   | { state: "error"; error: ApiError }
   | {
       state: "ready";
+      /** The layer filter these pages were loaded for. */
+      layer: Layer | null;
       items: Dataset[];
       nextCursor: string | null;
       more: "idle" | "loading" | ApiError;
@@ -43,7 +45,10 @@ export function Datasets() {
   );
   const [members] = useApi((t, signal) => listMembers(t, workspaceId, signal), [workspaceId]);
 
-  const [pages, setPages] = useState<Pages>({ state: "loading" });
+  const [loaded, setPages] = useState<Pages>({ state: "loading" });
+  // Until the effect below starts loading, a changed filter must not show the previous rows.
+  const pages: Pages =
+    loaded.state === "ready" && loaded.layer !== layer ? { state: "loading" } : loaded;
   const [attempt, setAttempt] = useState(0);
 
   function fail(error: unknown): ApiError | null {
@@ -62,7 +67,13 @@ export function Datasets() {
     setPages({ state: "loading" });
     listDatasets(token, workspaceId, { layer, limit: PAGE_SIZE }, controller.signal).then(
       (page) =>
-        setPages({ state: "ready", items: page.items, nextCursor: page.next_cursor, more: "idle" }),
+        setPages({
+          state: "ready",
+          layer,
+          items: page.items,
+          nextCursor: page.next_cursor,
+          more: "idle",
+        }),
       (error: unknown) => {
         if (controller.signal.aborted) return;
         const apiError = fail(error);
@@ -85,6 +96,7 @@ export function Datasets() {
       });
       setPages({
         state: "ready",
+        layer: current.layer,
         items: [...current.items, ...page.items],
         nextCursor: page.next_cursor,
         more: "idle",
@@ -198,7 +210,9 @@ export function Datasets() {
                 {pages.items.map((dataset) => (
                   <tr key={dataset.id}>
                     <th scope="row">
-                      <code>{dataset.name}</code>
+                      <Link to={`/workspaces/${workspaceId}/datasets/${dataset.id}`}>
+                        <code>{dataset.name}</code>
+                      </Link>
                     </th>
                     <td>{LAYER_LABELS[dataset.layer]}</td>
                     <td>

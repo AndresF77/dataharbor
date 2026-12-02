@@ -50,8 +50,82 @@ export interface DatasetFreshness {
   error_after_minutes: number;
 }
 
+/** One dataset's freshness (GET …/datasets/{id}/freshness; 404 when it has no rule). */
+export interface DatasetFreshnessDetail extends DatasetFreshness {
+  signal: "landed_file" | "pipeline_run";
+  pipeline_id: string | null;
+  evaluated_at: string;
+}
+
 export interface FreshnessList {
   evaluated_at: string;
   counts: Record<FreshnessStatus, number>;
   items: DatasetFreshness[];
+}
+
+export interface LineageRelated {
+  dataset_id: string;
+  name: string;
+  layer: Layer;
+  /** Number of edges from the requested dataset (1 = direct). */
+  distance: number;
+}
+
+export interface LineageEdge {
+  upstream_dataset_id: string;
+  downstream_dataset_id: string;
+}
+
+export interface DatasetLineage {
+  dataset_id: string;
+  current_import_id: string | null;
+  in_manifest: boolean;
+  direction: "upstream" | "downstream" | "both";
+  depth: number;
+  upstream: LineageRelated[];
+  downstream: LineageRelated[];
+  edges: LineageEdge[];
+  truncated: boolean;
+}
+
+export type CheckKind = "not_null" | "unique" | "accepted_values" | "value_range" | "row_count";
+export type Severity = "warn" | "error";
+export type ResultStatus = "pass" | "fail" | "error";
+
+export const RESULT_STATUSES: readonly ResultStatus[] = ["fail", "error", "pass"];
+
+export interface QualityRule {
+  id: string;
+  dataset_id: string;
+  name: string;
+  check: CheckKind;
+  columns: string[];
+  values: string[] | null;
+  min: string | null;
+  max: string | null;
+  severity: Severity;
+  description: string;
+  enabled: boolean;
+  version: number;
+  updated_by_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QualityResult {
+  id: string;
+  dataset_id: string;
+  landed_file_id: string;
+  rule_id: string | null;
+  rule_name: string;
+  rule_version: number;
+  check: CheckKind;
+  severity: Severity;
+  status: ResultStatus;
+  checked_records: number;
+  failing_records: number;
+  sample_records: number[];
+  message: string;
+  evaluated_by_user_id: string | null;
+  evaluated_at: string;
 }

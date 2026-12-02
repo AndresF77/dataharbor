@@ -202,6 +202,57 @@ thead th {
   background: #f3f4f6;
 }
 
+.badge-result-pass {
+  color: #14532d;
+  background: #dcfce7;
+}
+
+.badge-result-fail {
+  color: #7f1d1d;
+  background: #fee2e2;
+}
+
+.badge-result-error {
+  color: #713f12;
+  background: #fef3c7;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+}
+
+.facts dt {
+  font-weight: 600;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.lineage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 1rem;
+}
+
+.lineage-side {
+  padding: 0 1rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.lineage-side ul {
+  margin-top: 0;
+}
+
+.lineage-distance {
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

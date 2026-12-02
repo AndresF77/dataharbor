@@ -1,8 +1,8 @@
 # DataHarbor web
 
 React + TypeScript front end for the DataHarbor API, built with Vite.
-Today it has sign-in, the workspace list and the dataset list; lineage and
-quality views come next.
+It has sign-in, the workspace list, the dataset list and a page per dataset
+with its lineage and data quality.
 
 ## Run locally
 
@@ -38,7 +38,8 @@ npm run build
 |---|---|
 | `/sign-in` | Token form. The token is accepted only if the API lists workspaces with it. `?returnTo=` (same-app paths only) and `?expired=1` |
 | `/workspaces` | Workspaces the caller belongs to, with their role |
-| `/workspaces/:id/datasets` | Datasets by name: layer, freshness status and age, freshness SLA, owner, description; layer filter kept in the URL (`?layer=raw`); 25 per page with "Load more" (the API's cursor); counts of stale/warning/fresh/no-data datasets |
+| `/workspaces/:id/datasets` | Datasets by name: layer, freshness status and age, freshness SLA, owner, description; layer filter kept in the URL (`?layer=raw`); 25 per page with "Load more" (the API's cursor); counts of stale/warning/fresh/no-data datasets. Each name opens the dataset page |
+| `/workspaces/:id/datasets/:datasetId` | Layer, owner, SLA and freshness; **lineage** from the current dbt manifest: upstream and downstream datasets grouped by distance, each linking to its own page, steps to follow in the URL (`?depth=1…10`, default 3) with a note when more lie beyond; **quality rules** in plain words ("amount is at least 0") with severity and state; the 50 newest **quality results** with failing share and sample record numbers, filterable by result (`?status=fail`) |
 
 ## Behaviour
 
@@ -50,7 +51,9 @@ npm run build
 - **Errors:** a workspace the caller isn't in (`404`, or a malformed id) is
   shown as "not found"; an unreachable API or a `5xx` offers "Try again"; the
   request id is shown so the matching API log line can be found. If freshness
-  can't be loaded the dataset list still appears.
+  can't be loaded the dataset list still appears. On the dataset page,
+  lineage, rules and results load separately, so one failing section keeps
+  the others and offers its own "Try again".
 - **Accessibility:** skip link, labelled form fields with announced errors,
   status words next to colours, table with a caption and row headers that
   scrolls inside its box on narrow screens.
