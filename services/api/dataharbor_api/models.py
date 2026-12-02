@@ -6,6 +6,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -355,3 +356,236 @@ class PipelineRunTask(Base):
     recorded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class FreshnessSignal(str, enum.Enum):
+    """What counts as "the dataset was updated"."""
+
+    LANDED_FILE = "landed_file"  # a file landed for the dataset (raw sources)
+    PIPELINE_RUN = "pipeline_run"  # a run of the given pipeline succeeded
+
+
+class FreshnessRule(Base):
+    """How old a dataset may get before it is flagged. One rule per dataset.
+
+    The dataset becomes `warning` once its last update is older than
+    `warn_after_minutes` (optional) and `stale` once it is older than
+    `error_after_minutes`. `version` guards concurrent edits.
+    """
+
+    __tablename__ = "freshness_rules"
+    __table_args__ = (
+        CheckConstraint(f"signal IN ({_values(FreshnessSignal)})", name="signal_valid"),
+        CheckConstraint(
+            "(signal = 'pipeline_run') = (pipeline_id IS NOT NULL)", name="pipeline_iff_run_signal"
+        ),
+        CheckConstraint("error_after_minutes BETWEEN 1 AND 525600", name="error_after_range"),
+        CheckConstraint(
+            "warn_after_minutes IS NULL OR "
+            "(warn_after_minutes >= 1 AND warn_after_minutes < error_after_minutes)",
+            name="warn_before_error",
+        ),
+        CheckConstraint("version >= 1", name="version_positive"),
+        UniqueConstraint("dataset_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="CASCADE")
+    )
+    signal: Mapped[str] = mapped_column(String(16))
+    pipeline_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("pipelines.id", ondelete="RESTRICT"), index=True
+    )
+    warn_after_minutes: Mapped[int | None] = mapped_column(Integer)
+    error_after_minutes: Mapped[int] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class QualityCheck(str, enum.Enum):
+    NOT_NULL = "not_null"
+    UNIQUE = "unique"
+    ACCEPTED_VALUES = "accepted_values"
+    VALUE_RANGE = "value_range"
+    ROW_COUNT = "row_count"
+
+
+class Severity(str, enum.Enum):
+    """`error` failures fail the file's quality status; `warn` failures only warn."""
+
+    WARN = "warn"
+    ERROR = "error"
+
+
+class ResultStatus(str, enum.Enum):
+    PASS = "pass"
+    FAIL = "fail"
+    ERROR = "error"  # the check could not run, e.g. its column is not in the file's contract
+
+
+class QualityRule(Base):
+    """A named data quality check on a raw dataset's landed files.
+
+    `params` holds the check's `values`, `min` and `max`. `version` goes up on
+    every change, and results record the version they were evaluated with.
+    """
+
+    __tablename__ = "quality_rules"
+    __table_args__ = (
+        CheckConstraint("length(name) BETWEEN 2 AND 63", name="name_length"),
+        CheckConstraint(f"check_kind IN ({_values(QualityCheck)})", name="check_kind_valid"),
+        CheckConstraint(f"severity IN ({_values(Severity)})", name="severity_valid"),
+        CheckConstraint("length(description) <= 500", name="description_length"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        UniqueConstraint("dataset_id", "name"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="CASCADE")
+    )
+    name: Mapped[str] = mapped_column(String(63))
+    check_kind: Mapped[str] = mapped_column(String(16))
+    columns: Mapped[list] = mapped_column(JSON)
+    params: Mapped[dict] = mapped_column(JSON)
+    severity: Mapped[str] = mapped_column(String(8))
+    description: Mapped[str] = mapped_column(String(500), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class QualityResult(Base):
+    """One rule version evaluated on one landed file. Written once, never edited.
+
+    The rule's name, check and severity are copied so the history survives a
+    deleted rule (`rule_id` then becomes null). Only counts and record numbers
+    are stored, never values.
+    """
+
+    __tablename__ = "quality_results"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({_values(ResultStatus)})", name="status_valid"),
+        CheckConstraint(f"check_kind IN ({_values(QualityCheck)})", name="check_kind_valid"),
+        CheckConstraint(f"severity IN ({_values(Severity)})", name="severity_valid"),
+        CheckConstraint("rule_version >= 1", name="rule_version_positive"),
+        CheckConstraint(
+            "checked_records >= 0 AND failing_records >= 0 "
+            "AND failing_records <= checked_records",
+            name="record_counts_valid",
+        ),
+        CheckConstraint("status <> 'pass' OR failing_records = 0", name="pass_has_no_failures"),
+        CheckConstraint("length(message) <= 500", name="message_length"),
+        UniqueConstraint("landed_file_id", "rule_id", "rule_version"),
+        Index("ix_quality_results_dataset_history", "dataset_id", "evaluated_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="CASCADE")
+    )
+    landed_file_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("landed_files.id", ondelete="CASCADE")
+    )
+    rule_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("quality_rules.id", ondelete="SET NULL"), index=True
+    )
+    rule_name: Mapped[str] = mapped_column(String(63))
+    rule_version: Mapped[int] = mapped_column(Integer)
+    check_kind: Mapped[str] = mapped_column(String(16))
+    severity: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(8))
+    checked_records: Mapped[int] = mapped_column(Integer)
+    failing_records: Mapped[int] = mapped_column(Integer)
+    sample_records: Mapped[list] = mapped_column(JSON)
+    message: Mapped[str] = mapped_column(String(500), default="")
+    evaluated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class LineageImport(Base):
+    """One dbt manifest imported into a workspace. The highest `sequence` is the current lineage.
+
+    `nodes` lists every relation the manifest declared — `unique_id`,
+    `resource_type`, `dataset_name` and the matched `dataset_id` (null when no
+    dataset with that name is registered) — so an import can be audited later.
+    """
+
+    __tablename__ = "lineage_imports"
+    __table_args__ = (
+        CheckConstraint("length(manifest_sha256) = 64", name="manifest_sha256_length"),
+        CheckConstraint("schema_version >= 1", name="schema_version_positive"),
+        CheckConstraint(
+            "node_count >= 0 AND matched_count >= 0 AND matched_count <= node_count "
+            "AND edge_count >= 0",
+            name="counts_valid",
+        ),
+        CheckConstraint("sequence >= 1", name="sequence_positive"),
+        UniqueConstraint("workspace_id", "sequence"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    sequence: Mapped[int] = mapped_column(Integer)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    schema_version: Mapped[int] = mapped_column(Integer)
+    dbt_version: Mapped[str] = mapped_column(String(32))
+    project_name: Mapped[str] = mapped_column(String(120))
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    node_count: Mapped[int] = mapped_column(Integer)
+    matched_count: Mapped[int] = mapped_column(Integer)
+    edge_count: Mapped[int] = mapped_column(Integer)
+    nodes: Mapped[list] = mapped_column(JSON)
+    imported_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class LineageEdge(Base):
+    """A dependency between two registered datasets, as declared in one import's manifest."""
+
+    __tablename__ = "lineage_edges"
+    __table_args__ = (
+        CheckConstraint("upstream_dataset_id <> downstream_dataset_id", name="not_self"),
+        UniqueConstraint("import_id", "upstream_dataset_id", "downstream_dataset_id"),
+        Index("ix_lineage_edges_downstream", "import_id", "downstream_dataset_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    import_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("lineage_imports.id", ondelete="CASCADE")
+    )
+    upstream_dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="CASCADE"), index=True
+    )
+    downstream_dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="CASCADE"), index=True
+    )
+    upstream_node: Mapped[str] = mapped_column(String(255))
+    downstream_node: Mapped[str] = mapped_column(String(255))

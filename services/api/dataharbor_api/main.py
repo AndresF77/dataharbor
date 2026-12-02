@@ -13,9 +13,12 @@ from dataharbor_api import (
     __version__,
     contracts,
     datasets,
+    freshness,
     health,
     landing,
+    lineage,
     pipelines,
+    quality,
     workspaces,
 )
 from dataharbor_api.config import Settings, get_settings
@@ -67,4 +70,9 @@ def create_app(
     app.include_router(contracts.router)
     app.include_router(landing.router)
     app.include_router(pipelines.router)
+    app.include_router(freshness.dataset_router)
+    app.include_router(freshness.workspace_router)
+    app.include_router(quality.dataset_router)
+    app.include_router(quality.workspace_router)
+    app.include_router(lineage.router)
     return app

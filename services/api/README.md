@@ -58,6 +58,20 @@ export DATAHARBOR_DATABASE_URL=postgresql+psycopg://dataharbor:<POSTGRES_PASSWOR
 | `GET …/runs/{run_id}` | One run with its task outcomes (viewer+) |
 | `POST …/runs/{run_id}/tasks` | Record a task outcome once (engineer+) |
 | `POST …/runs/{run_id}/finish` | Close the run as `succeeded` or `failed` (engineer+) |
+| `GET /v1/workspaces/{id}/datasets/{dataset_id}/freshness-rule` | The dataset's freshness rule (viewer+) |
+| `PUT …/freshness-rule` | Create (no `version`) or replace (current `version`) the rule (engineer+) |
+| `DELETE …/freshness-rule` | Remove the rule (engineer+) |
+| `GET /v1/workspaces/{id}/datasets/{dataset_id}/freshness` | Evaluate the rule now: `fresh`, `warning`, `stale` or `unknown` (viewer+) |
+| `GET /v1/workspaces/{id}/freshness` | Every dataset with a rule, worst status first, with counts; repeatable `status` filter (viewer+) |
+| `GET /v1/workspaces/{id}/datasets/{dataset_id}/quality-rules`, `GET …/quality-rules/{rule_id}` | Data quality rules of a dataset, by name (viewer+) |
+| `POST …/quality-rules` | Add a rule (engineer+, raw datasets with a contract); checked against the latest contract |
+| `PUT …/quality-rules/{rule_id}`, `DELETE …/quality-rules/{rule_id}` | Replace (current `version`) or remove a rule (engineer+); past results stay |
+| `POST …/files/{file_id}/quality-checks` | Run the enabled rules on a landed file and record the results (engineer+) |
+| `GET …/datasets/{dataset_id}/quality-results`, `GET /v1/workspaces/{id}/quality-results` | Result history, newest first, with filters (viewer+) |
+| `POST /v1/workspaces/{id}/lineage/imports` | Import a dbt `manifest.json` (raw request body, up to 20 MiB) as the current lineage (engineer+) |
+| `GET /v1/workspaces/{id}/lineage/imports` | Import history, newest first; `limit` 1–100 (viewer+) |
+| `GET /v1/workspaces/{id}/lineage` | Current lineage graph: matched datasets and their edges (viewer+) |
+| `GET /v1/workspaces/{id}/datasets/{dataset_id}/lineage` | Datasets upstream and/or downstream of one dataset with their distance; `direction`, `depth` 1–10 (viewer+) |
 
 ## Authentication and roles
 
@@ -230,6 +244,135 @@ order, so paging never skips or repeats a run. The index
 `ix_pipeline_runs_history` (`pipeline_id, business_date, id`) backs this
 order.
 
+## Freshness rules
+
+A dataset's `freshness_sla_minutes` is the promise shown in the registry; a
+freshness rule says how DataHarbor measures it. One rule per dataset:
+
+| Field | Meaning |
+|---|---|
+| `signal` | `landed_file` — the newest file landed for the dataset (raw datasets only); `pipeline_run` — the newest successful run of `pipeline_id` |
+| `pipeline_id` | Required with `pipeline_run`, rejected otherwise; must be a pipeline of the same workspace (`422`) |
+| `warn_after_minutes` | Optional; must be below `error_after_minutes` |
+| `error_after_minutes` | 1–525600; defaults to the dataset's `freshness_sla_minutes` (`422` if the dataset has none) |
+
+```http
+PUT /v1/workspaces/{id}/datasets/{stg_orders}/freshness-rule
+{"signal": "pipeline_run", "pipeline_id": "…", "warn_after_minutes": 1440}
+```
+
+`PUT` without `version` creates the rule (`201`; `409` if one exists); with
+the `version` you read it replaces the rule (`200`, version + 1; `409` if
+someone else changed it first).
+
+Evaluation takes the time of the newest update (`landed_at` of a landed
+file, `finished_at` of a succeeded run; failed and running runs do not
+count) and its age at request time:
+
+| Status | When |
+|---|---|
+| `fresh` | age ≤ `warn_after_minutes` (or ≤ `error_after_minutes` without a warn threshold) |
+| `warning` | older than `warn_after_minutes`, not older than `error_after_minutes` |
+| `stale` | older than `error_after_minutes` |
+| `unknown` | never updated |
+
+Thresholds are exclusive, so an update exactly `error_after_minutes` old is
+not yet stale. Responses include `last_updated_at`, `last_business_date`,
+`age_seconds` and `evaluated_at`. The workspace overview evaluates every
+rule with two grouped queries, sorts `stale`, `unknown`, `warning`, `fresh`,
+then by name, and reports `counts` for all rules even when `status`
+filters the items. Rule changes are logged with dataset ids and versions
+only.
+
+## Data quality rules
+
+Ingestion contracts decide whether a file may land (columns, types,
+nullability, primary key). Quality rules test the values of landed files
+and record the outcome; they never block landing. Each rule belongs to a
+raw dataset, has a unique `name` (`^[a-z][a-z0-9_]{1,62}$`), a `severity`
+(`warn` or `error`), a `description`, `enabled` and a `version`.
+
+| `check` | Fields | A record fails when |
+|---|---|---|
+| `not_null` | one column | the value is null or empty |
+| `unique` | 1–8 `columns` | its values repeat an earlier record's (records with a null key column are skipped) |
+| `accepted_values` | one column, `values` (1–100) | the value is not listed (exact, case-sensitive) |
+| `value_range` | one integer, decimal, date or timestamp column; `min` and/or `max` | the value is outside the inclusive range |
+| `row_count` | `min` and/or `max` (whole numbers) | — the whole file fails when its record count is outside the range |
+
+```http
+POST /v1/workspaces/{id}/datasets/{raw_orders}/quality-rules
+{"name": "quantity_plausible", "check": "value_range", "columns": ["quantity"],
+ "min": "1", "max": "100", "severity": "warn"}
+```
+
+Bounds are strings, so decimals and dates compare exactly; timestamps need
+an offset. A rule must fit the latest contract (`422` naming the unknown
+column or wrong type). `PUT` replaces the rule and needs the `version` you
+read (`409` otherwise); `DELETE` keeps past results, whose `rule_id`
+becomes `null`.
+
+`POST …/files/{file_id}/quality-checks` re-hashes the stored object (`409`
+if it no longer matches its SHA-256, `503` if storage is down), reads it
+once for all enabled rules and records one result per rule version:
+
+| Result `status` | Meaning |
+|---|---|
+| `pass` | no failing records |
+| `fail` | `failing_records` of `checked_records` failed; `sample_records` lists up to 20 record numbers (1-based) |
+| `error` | the rule cannot run on this file, e.g. its column is not in the contract version the file landed under |
+
+The file's `status` is `failed` when an `error` rule fails or errors,
+`warning` when only `warn` rules do, `passed` otherwise and `no_rules`
+without enabled rules. Results are written once: running again returns the
+recorded results (`200`); a changed rule (new version) is evaluated again
+(`201`). Concurrent runs record each result once. Results and logs carry
+counts and record numbers only, never values.
+
+History endpoints return the newest results first and filter by `status`
+(repeatable), `severity`, `business_date`, `limit` (1–200), and on the
+dataset route also `rule_id` and `landed_file_id`.
+
+## Lineage
+
+Lineage comes from the dbt project's `manifest.json` (written by `dbt parse`
+or any dbt build into `services/worker/dbt/target/`), not from guesses:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data-binary @services/worker/dbt/target/manifest.json \
+  http://127.0.0.1:8000/v1/workspaces/$WORKSPACE/lineage/imports
+```
+
+Manifest schemas v10–v12 (dbt 1.6–1.9) are read. Only relations count —
+models, seeds, snapshots and sources; tests, macros and exposures are
+ignored. Each relation maps to a dataset name:
+
+| dbt relation | Dataset name |
+|---|---|
+| model, seed, snapshot | its `name` (`stg_orders`) |
+| source | `<source_name>_<table>` (`raw.orders` → `raw_orders`) |
+| either, with `meta: {dataharbor_dataset: …}` | that name |
+
+Relations are matched to registered datasets by name. Every dependency the
+manifest declares (`depends_on.nodes`) between two matched datasets becomes
+an edge; relations without a dataset are listed as `unmatched` and their
+edges are left out. A manifest that is not JSON, has another schema, refers
+to a missing node, maps two relations to one name or contains a cycle is
+refused with `422` and nothing is stored.
+
+Each import gets the next `sequence`; the highest is the current graph and
+fully replaces the previous one (history stays). Importing the same bytes
+while the matches are unchanged returns the current import with
+`replayed: true` (`200`); after registering a dataset, the same manifest
+creates a new import that includes it. Concurrent imports are serialised per
+workspace. Logs carry the manifest's SHA-256 and counts only.
+
+`GET …/datasets/{id}/lineage?direction=upstream|downstream|both&depth=3`
+walks the current graph breadth-first and lists each dataset with its
+shortest `distance`, the edges between the datasets shown, `in_manifest`,
+and `truncated` when more datasets lie beyond `depth`.
+
 ## Demo data
 
 Seed a demo workspace (`acme-analytics`) with one synthetic user per role,
@@ -237,7 +380,12 @@ six datasets that mirror the synthetic sources in
 [`packages/fixtures`](../../packages/fixtures) (`raw_*`, `stg_*`,
 `daily_revenue`, owned by the engineer), a first ingestion contract for
 each `raw_*` dataset that matches the fixture files, the
-`ingest_raw_sources` pipeline (DAG `dataharbor_ingest_raw_sources`), and print a fresh
+`ingest_raw_sources` pipeline (DAG `dataharbor_ingest_raw_sources`), a
+`landed_file` freshness rule for each `raw_*` dataset (warning after 25 h,
+stale after 26 h, since files are due daily at 03:00 UTC), nine data
+quality rules on the `raw_*` datasets that the fixture files pass (known
+segments, statuses and payment methods, non-negative amounts, plausible
+quantities, unique emails, non-empty customer snapshot), and print a fresh
 token for each user:
 
 ```bash
@@ -273,7 +421,11 @@ version and keeps datasets. `0005` adds `landed_files`; rolling it back
 drops the file records only — objects stay in MinIO. `0006` adds
 `pipelines`, `pipeline_runs` and `pipeline_run_tasks`; rolling it back drops
 the run history. `0007` adds the run-history index; rolling it back drops
-the index only.
+the index only. `0008` adds `freshness_rules`; rolling it back drops the
+rules only (datasets keep their SLA). `0009` adds `quality_rules` and
+`quality_results`; rolling it back drops the rules and their result
+history only. `0010` adds `lineage_imports` and `lineage_edges`; rolling it
+back drops the lineage history only.
 
 ## Tests
 
@@ -291,7 +443,9 @@ optimistic-version conflicts, owner checks), ingestion contracts
 validation rule and type, the violation cap, sample size limits), the
 landing zone (stored bytes and keys, duplicate uploads, declared
 checksums, contract failures, roles, MinIO outages, verify, no file
-contents in logs; MinIO is replaced by an in-memory store), the
+contents in logs; MinIO is replaced by an in-memory store), freshness
+rules (threshold boundaries, signals, version conflicts, roles, workspace
+scoping; the clock is pinned by overriding the `utc_now` dependency), the
 seed command, and that the ORM models match the migrations. Two tests
 generate files with [`packages/fixtures`](../../packages/fixtures) and
 check that clean files pass the seeded contracts and that the duplicate
