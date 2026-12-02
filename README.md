@@ -126,4 +126,9 @@ python3 -m dataharbor_fixtures generate --out out/clean
 python3 -m unittest discover -s tests -t .
 ```
 
-Application services will be added in the following weeks.
+Application services:
+
+- [API](services/api/README.md) — FastAPI metadata service (workspaces, datasets,
+  contracts, landing, runs, freshness, quality, lineage)
+- [Worker](services/worker/README.md) — Airflow DAGs and the dbt project
+- [Web](apps/web/README.md) — React app: sign-in, workspaces and the dataset list

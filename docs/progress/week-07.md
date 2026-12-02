@@ -5,7 +5,7 @@
 | D43 | Acceptance cases and ADR | In progress | Acceptance cases below; lineage is read from the dbt manifest the worker's dbt project already produces, so edges are only dependencies dbt declares |
 | D44 | Core data schema and migration | In progress | Alembic `0010` `lineage_imports` (per-workspace `sequence` unique, manifest SHA-256, dbt/schema version, relations with their matched dataset, counts CHECK) and `lineage_edges` (unique per import + dataset pair, no self-edges, dataset delete cascades); rollback drops only these tables |
 | D45 | API endpoint and validation | In progress | `POST/GET …/lineage/imports`, `GET …/lineage`, `GET …/datasets/{id}/lineage` ([API README](../../services/api/README.md#lineage)) |
-| D46 | UI workflow with error states | Not started | |
+| D46 | UI workflow with error states | In progress | `apps/web` bootstrapped: token sign-in, workspaces, dataset list with layer filter, paging and loading/empty/error/expired-session states. Lineage view not started |
 | D47 | Unit and integration tests | In progress | `tests/test_lineage.py`: manifest parsing (sources, seeds, snapshots, `meta` overrides, ignored tests/macros, unsupported schemas, missing nodes, cycles, name clashes, limits), import/replay/re-match, graph replacement, distances and depth truncation, roles and workspace scoping, migration rollback |
 | D48 | Observability and security checks | In progress | Imports log ids, SHA-256 and counts only; manifest text (descriptions, SQL) is never echoed or stored beyond relation ids and names; non-members get `404`, viewers cannot import |
 | D49 | Demo, regressions and next risks | Not started | |

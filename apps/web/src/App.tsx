@@ -1,0 +1,37 @@
+import type { ReactNode } from "react";
+import { Navigate, Route, Routes, useLocation } from "react-router";
+import { useSession } from "./auth/session";
+import { Layout } from "./components/Layout";
+import { Datasets } from "./pages/Datasets";
+import { SignIn } from "./pages/SignIn";
+import { Workspaces } from "./pages/Workspaces";
+
+function RequireSession({ children }: { children: ReactNode }) {
+  const { token, expired } = useSession();
+  const location = useLocation();
+  if (!token) {
+    const params = new URLSearchParams({ returnTo: location.pathname + location.search });
+    if (expired) params.set("expired", "1");
+    return <Navigate to={`/sign-in?${params}`} replace />;
+  }
+  return children;
+}
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/sign-in" element={<SignIn />} />
+      <Route
+        element={
+          <RequireSession>
+            <Layout />
+          </RequireSession>
+        }
+      >
+        <Route path="/workspaces" element={<Workspaces />} />
+        <Route path="/workspaces/:workspaceId/datasets" element={<Datasets />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/workspaces" replace />} />
+    </Routes>
+  );
+}
