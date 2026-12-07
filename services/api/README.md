@@ -60,6 +60,8 @@ export DATAHARBOR_DATABASE_URL=postgresql+psycopg://dataharbor:<POSTGRES_PASSWOR
 | `POST …/runs/{run_id}/finish` | Close the run as `succeeded` or `failed` (engineer+); a failure opens or joins the pipeline's incident |
 | `GET /v1/workspaces/{id}/incidents` | Failure incidents, newest first; repeatable `status`, `pipeline_id`, `limit` 1–200, `cursor` (viewer+) |
 | `GET /v1/workspaces/{id}/incidents/{incident_id}` | One incident with its failed runs and their failed tasks (viewer+) |
+| `POST /v1/workspaces/{id}/backfills/preview` | Preview a backfill of a pipeline's business dates and store it as `BF-<n>` (engineer+); nothing runs; optional `Idempotency-Key` |
+| `GET /v1/workspaces/{id}/backfills`, `GET …/backfills/{backfill_id}` | Backfill previews, newest first (`pipeline_id`, `limit` 1–200, `cursor`), or one with its plan (viewer+) |
 | `GET /v1/workspaces/{id}/datasets/{dataset_id}/freshness-rule` | The dataset's freshness rule (viewer+) |
 | `PUT …/freshness-rule` | Create (no `version`) or replace (current `version`) the rule (engineer+) |
 | `DELETE …/freshness-rule` | Remove the rule (engineer+) |
@@ -289,6 +291,53 @@ current `status` and `current_version`. Viewers get `403`, other workspaces
 wins (the failure opens `INC-2`) or is refused as stale — the failure is
 counted once either way.
 
+## Backfills
+
+Before a pipeline re-runs past business dates, an engineer previews the
+backfill ([ADR 0004](../../docs/adr/0004-backfill-previews.md)). The preview
+runs nothing and changes no run; it is stored as `BF-<n>` (per workspace)
+so it can be read back and reviewed.
+
+```http
+POST /v1/workspaces/{id}/backfills/preview
+Idempotency-Key: bf-2026-03-early        # optional
+{"pipeline_id": "…", "business_date_from": "2026-03-01",
+ "business_date_to": "2026-03-05", "rerun_succeeded": false,
+ "reason": "Orders file re-delivered with corrected amounts"}
+```
+
+The range is inclusive, at most 92 business dates, none after today (UTC);
+`reason` is 1–500 characters and not blank. For each date, a run still in
+progress blocks it; otherwise the run that finished last decides:
+
+| Runs of the date | `action` | `reason` |
+|---|---|---|
+| none | `run` | `never_run` |
+| last finished run `failed` | `run` | `last_run_failed` |
+| last finished run `succeeded` | `skip` (`run` with `rerun_succeeded`) | `already_succeeded` (`rerun_requested`) |
+| one still `running` | `blocked` | `run_in_progress` |
+
+Each date also shows its deciding run (`latest_run`), how many runs it has
+had and how many files are landed for it in the datasets the pipeline has
+reported writing (task reports with a `dataset_id`). `affected_datasets`
+lists those written datasets (`distance` 0) and everything downstream of
+them in the current lineage import. The response adds `counts`
+(`partitions`/`run`/`skip`/`blocked`), the pipeline's unresolved incident
+(`open_incident`), `warnings` (`blocked_dates`, `nothing_to_run`,
+`no_written_datasets`, `no_lineage`) and `plan_sha256`, a SHA-256 over the
+per-date decisions and deciding run ids: the same digest later means the
+run history still gives the same plan.
+
+`201` creates a preview. With an `Idempotency-Key` (printable ASCII, up to
+128), the same key and body from the same user returns the stored preview
+(`200`, `Idempotent-Replayed: true`) even if runs changed since; the same key
+with another body is `409` with `details.reason` `idempotency_key_reused`.
+Keys are per user. Viewers get `403` on preview but can list and read;
+other workspaces get `404`. Numbers are taken under the workspace row lock
+(8 concurrent previews on PostgreSQL → 8 consecutive numbers; 10 concurrent
+previews with one key → one row). Log lines carry ids and counts, never the
+reason text. Approving and running a preview comes next.
+
 ## Freshness rules
 
 A dataset's `freshness_sla_minutes` is the promise shown in the registry; a
@@ -472,7 +521,8 @@ rules only (datasets keep their SLA). `0009` adds `quality_rules` and
 history only. `0010` adds `lineage_imports` and `lineage_edges`; rolling it
 back drops the lineage history only. `0011` adds `incidents` and
 `incident_runs`; rolling it back drops the incidents only (runs stay, and
-past failures are not re-opened after a new upgrade).
+past failures are not re-opened after a new upgrade). `0012` adds
+`backfill_requests`; rolling it back drops the stored previews only.
 
 ## Tests
 

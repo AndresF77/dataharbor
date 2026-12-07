@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from dataharbor_api import (
     __version__,
+    backfills,
     contracts,
     datasets,
     freshness,
@@ -77,4 +78,5 @@ def create_app(
     app.include_router(quality.workspace_router)
     app.include_router(lineage.router)
     app.include_router(incidents.router)
+    app.include_router(backfills.router)
     return app

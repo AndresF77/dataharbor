@@ -684,3 +684,83 @@ class IncidentRun(Base):
     linked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class BackfillStatus(str, enum.Enum):
+    PREVIEWED = "previewed"
+
+
+class BackfillRequest(Base):
+    """A previewed backfill: which business dates of a pipeline would run again, and why.
+
+    The preview is stored as computed (`plan`, `affected_datasets`) together
+    with `plan_sha256`, a digest of the per-date decisions, so the plan a
+    person reviewed can be compared with the runs as they are later.
+    `number` is a per-workspace sequence (`BF-1`, `BF-2`, ...). A preview
+    sent again with the same `Idempotency-Key` by the same user returns the
+    stored row instead of a second one.
+    """
+
+    __tablename__ = "backfill_requests"
+    __table_args__ = (
+        CheckConstraint("number >= 1", name="number_positive"),
+        CheckConstraint(f"status IN ({_values(BackfillStatus)})", name="status_valid"),
+        CheckConstraint("business_date_to >= business_date_from", name="date_range_ordered"),
+        CheckConstraint("partition_count BETWEEN 1 AND 92", name="partition_count_range"),
+        CheckConstraint(
+            "run_count >= 0 AND skip_count >= 0 AND blocked_count >= 0 "
+            "AND run_count + skip_count + blocked_count = partition_count",
+            name="counts_add_up",
+        ),
+        CheckConstraint("length(reason) BETWEEN 1 AND 500", name="reason_length"),
+        CheckConstraint("length(plan_sha256) = 64", name="plan_sha256_length"),
+        CheckConstraint("length(request_sha256) = 64", name="request_sha256_length"),
+        CheckConstraint(
+            "idempotency_key IS NULL OR length(idempotency_key) BETWEEN 1 AND 128",
+            name="idempotency_key_length",
+        ),
+        UniqueConstraint("workspace_id", "number"),
+        UniqueConstraint(
+            "workspace_id",
+            "requested_by_user_id",
+            "idempotency_key",
+            name="uq_backfill_requests_idempotency",
+        ),
+        Index("ix_backfill_requests_pipeline", "pipeline_id", "number"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    pipeline_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("pipelines.id", ondelete="CASCADE")
+    )
+    number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default=BackfillStatus.PREVIEWED.value)
+    business_date_from: Mapped[date] = mapped_column(Date)
+    business_date_to: Mapped[date] = mapped_column(Date)
+    rerun_succeeded: Mapped[bool] = mapped_column(Boolean)
+    reason: Mapped[str] = mapped_column(String(500))
+    partition_count: Mapped[int] = mapped_column(Integer)
+    run_count: Mapped[int] = mapped_column(Integer)
+    skip_count: Mapped[int] = mapped_column(Integer)
+    blocked_count: Mapped[int] = mapped_column(Integer)
+    plan: Mapped[list] = mapped_column(JSON)
+    affected_datasets: Mapped[list] = mapped_column(JSON)
+    warnings: Mapped[list] = mapped_column(JSON)
+    lineage_import_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lineage_imports.id", ondelete="SET NULL")
+    )
+    plan_sha256: Mapped[str] = mapped_column(String(64))
+    request_sha256: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    requested_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
