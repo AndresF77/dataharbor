@@ -1,0 +1,15 @@
+# Python lint settings for services/api, services/worker and packages/fixtures.
+target-version = "py311"
+line-length = 120
+src = ["services/api", "services/worker", "packages/fixtures"]
+
+[lint]
+select = ["E", "F", "W", "I", "B"]
+
+[lint.flake8-bugbear]
+# FastAPI dependency markers are meant to be called in argument defaults.
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "dataharbor_api.auth.require_role",
+]

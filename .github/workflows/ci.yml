@@ -19,6 +19,20 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
+  lint:
+    name: Python lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install Ruff
+        run: pip install ruff==0.17.6
+      - name: Ruff (settings in ruff.toml)
+        run: ruff check --output-format=github .
+
   api:
     name: API tests
     runs-on: ubuntu-24.04

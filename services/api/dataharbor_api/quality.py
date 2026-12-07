@@ -433,7 +433,7 @@ def run_quality_checks(
             for rule, _ in runnable:
                 errors[rule.id] = str(exc)
             runnable = []
-        by_rule = {rule.id: outcome for (rule, _), outcome in zip(runnable, outcomes or [])}
+        by_rule = {rule.id: outcome for (rule, _), outcome in zip(runnable, outcomes or [], strict=True)}
         for rule in pending:
             session.add(_new_result(rule, landed, by_rule.get(rule.id), errors.get(rule.id),
                                     access.user.id))

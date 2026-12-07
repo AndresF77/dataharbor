@@ -39,9 +39,9 @@ from dataharbor_worker.api_client import ApiClient
 from dataharbor_worker.ingestion import (
     RAW_DATASETS,
     SourceError,
-    read_source,
     entry_for,
     load_manifest,
+    read_source,
 )
 
 logger = logging.getLogger(__name__)

@@ -14,7 +14,7 @@ nullability, primary key). Quality checks go further and test the values:
 `run_checks` is pure (no database, no I/O) and reads the file once for all
 checks. Outcomes carry counts and 1-based record numbers, never values, so
 results and logs cannot leak source data.
-"""
+"""  # noqa: E501 - the rule table above keeps one row per line
 
 import csv
 import enum

@@ -161,7 +161,8 @@ def _build_clean(opts: Options) -> list[SourceFile]:
             }
         )
 
-    merchants = [f"{a} {b}" for a, b in rng.sample([(a, b) for a in MERCHANT_WORDS for b in MERCHANT_SUFFIXES], MERCHANT_COUNT)]
+    merchant_pairs = [(a, b) for a in MERCHANT_WORDS for b in MERCHANT_SUFFIXES]
+    merchants = [f"{a} {b}" for a, b in rng.sample(merchant_pairs, MERCHANT_COUNT)]
     products = [
         (f"{a} {b}", rng.randint(299, 12999))
         for a, b in rng.sample([(a, b) for a in PRODUCT_WORDS for b in PRODUCT_NOUNS], PRODUCT_COUNT)
