@@ -7,7 +7,6 @@ from dataharbor_api.contract_rules import (
     MAX_REPORTED_VIOLATIONS,
     ColumnType,
     ContractSpec,
-    Rule,
     _matches_type,
     validate_content,
 )
