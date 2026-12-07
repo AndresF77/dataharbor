@@ -57,7 +57,9 @@ export DATAHARBOR_DATABASE_URL=postgresql+psycopg://dataharbor:<POSTGRES_PASSWOR
 | `POST …/pipelines/{pipeline_id}/runs` | Open a run for a business date (engineer+); same `external_run_id` again → `200` with the same run |
 | `GET …/runs/{run_id}` | One run with its task outcomes (viewer+) |
 | `POST …/runs/{run_id}/tasks` | Record a task outcome once (engineer+) |
-| `POST …/runs/{run_id}/finish` | Close the run as `succeeded` or `failed` (engineer+) |
+| `POST …/runs/{run_id}/finish` | Close the run as `succeeded` or `failed` (engineer+); a failure opens or joins the pipeline's incident |
+| `GET /v1/workspaces/{id}/incidents` | Failure incidents, newest first; repeatable `status`, `pipeline_id`, `limit` 1–200, `cursor` (viewer+) |
+| `GET /v1/workspaces/{id}/incidents/{incident_id}` | One incident with its failed runs and their failed tasks (viewer+) |
 | `GET /v1/workspaces/{id}/datasets/{dataset_id}/freshness-rule` | The dataset's freshness rule (viewer+) |
 | `PUT …/freshness-rule` | Create (no `version`) or replace (current `version`) the rule (engineer+) |
 | `DELETE …/freshness-rule` | Remove the rule (engineer+) |
@@ -244,6 +246,33 @@ order, so paging never skips or repeats a run. The index
 `ix_pipeline_runs_history` (`pipeline_id, business_date, id`) backs this
 order.
 
+## Incidents
+
+A run finished as `failed` opens a failure incident for its pipeline in the
+same transaction ([ADR 0003](../../docs/adr/0003-incidents-from-failed-runs.md)).
+Clients cannot create incidents.
+
+| Situation | Result |
+|---|---|
+| No unresolved incident for the pipeline | New `open` incident `INC-<n>` (`n` counts per workspace), titled `<pipeline> failed` |
+| The pipeline already has an `open` or `acknowledged` incident | The run joins it: `failure_count` + 1, `last_run_id`/`last_failed_at` move to the newest failure, `version` + 1; the status stays |
+| The pipeline's earlier incident is `resolved` | A new incident with the next number |
+| The same finish is sent again | Nothing changes; the run is counted once |
+
+Runs show the incident they are counted in as `incident_id` (null unless
+failed). `GET …/incidents/{id}` lists up to 100 counted runs, newest
+business date first, each with its `error_summary` and failed tasks;
+`runs_truncated` says whether there are more.
+
+The workspace row is locked while an incident is chosen or numbered, so
+failures finishing at the same moment join one incident (checked with 12
+concurrent failures on PostgreSQL); a partial unique index allows one
+unresolved incident per pipeline, and `incident_runs` is keyed by run, so a
+run is never counted twice. CHECKs tie `acknowledged_at` to every status but
+`open` and `resolved_at` to `resolved`. Incident log lines carry ids and
+counts only — never error summaries or task messages. Acknowledging and
+resolving come next.
+
 ## Freshness rules
 
 A dataset's `freshness_sla_minutes` is the promise shown in the registry; a
@@ -425,7 +454,9 @@ the index only. `0008` adds `freshness_rules`; rolling it back drops the
 rules only (datasets keep their SLA). `0009` adds `quality_rules` and
 `quality_results`; rolling it back drops the rules and their result
 history only. `0010` adds `lineage_imports` and `lineage_edges`; rolling it
-back drops the lineage history only.
+back drops the lineage history only. `0011` adds `incidents` and
+`incident_runs`; rolling it back drops the incidents only (runs stay, and
+past failures are not re-opened after a new upgrade).
 
 ## Tests
 
@@ -445,8 +476,10 @@ landing zone (stored bytes and keys, duplicate uploads, declared
 checksums, contract failures, roles, MinIO outages, verify, no file
 contents in logs; MinIO is replaced by an in-memory store), freshness
 rules (threshold boundaries, signals, version conflicts, roles, workspace
-scoping; the clock is pinned by overriding the `utc_now` dependency), the
-seed command, and that the ORM models match the migrations. Two tests
+scoping; the clock is pinned by overriding the `utc_now` dependency),
+failure incidents (opening, joining, replays, new incident after
+resolution, filters and pages, workspace scoping, status CHECKs, the
+one-unresolved-per-pipeline index, ids-only logs), the seed command, and that the ORM models match the migrations. Two tests
 generate files with [`packages/fixtures`](../../packages/fixtures) and
 check that clean files pass the seeded contracts and that the duplicate
 order, null payment amount and renamed column defects are caught; a

@@ -10,7 +10,9 @@ with an engineer token:
    written once; repeating the same report is a no-op, a different one `409`.
 3. `POST …/runs/{run_id}/finish` closes the run as `succeeded` or `failed`.
    A run with a failed task cannot succeed, and a finished run is never
-   changed again.
+   changed again. A failed run opens an incident for its pipeline, or joins
+   the one still unresolved (see `incidents.py`); the run shows its
+   `incident_id`.
 
 Viewers can read pipelines and runs. `GET …/{pipeline_id}/runs` is the run
 history: newest business date first, filterable by status, trigger and a
@@ -32,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from dataharbor_api.auth import WorkspaceAccess, get_session, require_role
 from dataharbor_api.datasets import load_dataset
+from dataharbor_api.incidents import incident_for_run, record_failed_run
 from dataharbor_api.models import (
     LandedFile,
     Pipeline,
@@ -117,6 +120,9 @@ class RunOut(BaseModel):
     started_at: datetime
     finished_at: datetime | None
     tasks: list[TaskOut]
+    incident_id: uuid.UUID | None = Field(
+        description="The incident this failed run is counted in; null otherwise"
+    )
 
 
 class TaskCounts(BaseModel):
@@ -222,6 +228,9 @@ def _run_out(session: Session, run: PipelineRun) -> RunOut:
         started_at=run.started_at,
         finished_at=run.finished_at,
         tasks=[_task_out(t) for t in tasks],
+        incident_id=(
+            incident_for_run(session, run.id) if run.status == RunStatus.FAILED.value else None
+        ),
     )
 
 
@@ -508,6 +517,9 @@ def finish_run(
     run.status = body.status.value
     run.error_summary = body.error_summary
     run.finished_at = datetime.now(timezone.utc)
+    if body.status is RunStatus.FAILED:
+        # Same transaction: a failed run is never left without its incident.
+        record_failed_run(session, pipeline, run)
     session.commit()
     session.refresh(run)
     logger.info("run finished pipeline=%s run=%s status=%s", pipeline.id, run.id, run.status)
