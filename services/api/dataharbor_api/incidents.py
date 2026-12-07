@@ -16,7 +16,14 @@ The workspace row is locked while an incident is chosen or created, so two
 failures finishing at once cannot open two incidents for one pipeline or
 take the same number; the partial unique index backs this up.
 
-Viewers can list and read incidents. Run error summaries and task messages
+People move an incident forward with the `version` they last read:
+`POST …/incidents/{id}/acknowledge` (open → acknowledged) and
+`POST …/incidents/{id}/resolve` (open or acknowledged → resolved; resolving
+an open incident acknowledges it in the same step). Both need the engineer
+role, lock the incident row and answer 409 with `details.reason`
+`stale_version` (someone else changed it, including a new failure joining) or
+`invalid_transition` (resolved incidents are final; a failure after that opens
+a new incident). Viewers can list and read incidents. Run error summaries and task messages
 come from the orchestrator (bounded to 500 characters, stored as text); the
 log lines here carry ids and counts only.
 """
@@ -25,7 +32,7 @@ import base64
 import binascii
 import logging
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -33,6 +40,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from dataharbor_api.auth import WorkspaceAccess, get_session, require_role
+from dataharbor_api.errors import ApiError
 from dataharbor_api.models import (
     Incident,
     IncidentRun,
@@ -97,6 +105,17 @@ class IncidentOut(IncidentSummary):
     resolved_by_user_id: uuid.UUID | None
     runs: list[IncidentRunOut] = Field(description=f"Newest first, at most {MAX_DETAIL_RUNS}")
     runs_truncated: bool
+
+
+class IncidentChange(BaseModel):
+    version: int = Field(ge=1, description="The incident version this change is based on")
+
+
+# Which statuses each action may start from.
+_ALLOWED_FROM = {
+    IncidentStatus.ACKNOWLEDGED: {IncidentStatus.OPEN},
+    IncidentStatus.RESOLVED: {IncidentStatus.OPEN, IncidentStatus.ACKNOWLEDGED},
+}
 
 
 def reference(number: int) -> str:
@@ -254,6 +273,10 @@ def get_incident(
 ) -> IncidentOut:
     """One incident with its failed runs (newest business date first) and their failed tasks."""
     incident, pipeline_name = load_incident(session, access.workspace.id, incident_id)
+    return _detail(session, incident, pipeline_name)
+
+
+def _detail(session: Session, incident: Incident, pipeline_name: str) -> IncidentOut:
     runs = session.scalars(
         select(PipelineRun)
         .join(IncidentRun, IncidentRun.run_id == PipelineRun.id)
@@ -296,3 +319,75 @@ def get_incident(
         ],
         runs_truncated=len(runs) > MAX_DETAIL_RUNS,
     )
+
+
+def _change_status(
+    session: Session,
+    access: WorkspaceAccess,
+    incident_id: uuid.UUID,
+    body: IncidentChange,
+    target: IncidentStatus,
+) -> IncidentOut:
+    row = session.execute(
+        select(Incident, Pipeline.name)
+        .join(Pipeline, Pipeline.id == Incident.pipeline_id)
+        .where(Incident.id == incident_id, Incident.workspace_id == access.workspace.id)
+        .with_for_update(of=Incident)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Incident not found")
+    incident, pipeline_name = row
+    current = IncidentStatus(incident.status)
+    if body.version != incident.version:
+        raise ApiError(
+            409,
+            f"Incident was changed by someone else (current version {incident.version})",
+            {"reason": "stale_version", "status": current.value,
+             "current_version": incident.version},
+        )
+    if current not in _ALLOWED_FROM[target]:
+        raise ApiError(
+            409,
+            f"An incident that is {current.value} cannot become {target.value}",
+            {"reason": "invalid_transition", "status": current.value,
+             "current_version": incident.version},
+        )
+    now = datetime.now(timezone.utc)
+    if incident.acknowledged_at is None:
+        incident.acknowledged_at = now
+        incident.acknowledged_by_user_id = access.user.id
+    if target is IncidentStatus.RESOLVED:
+        incident.resolved_at = now
+        incident.resolved_by_user_id = access.user.id
+    incident.status = target.value
+    incident.version += 1
+    session.commit()
+    # Read back, so the response shows timestamps exactly as later reads do.
+    session.refresh(incident)
+    logger.info(
+        "incident %s incident=%s number=%s user=%s version=%s",
+        target.value, incident.id, incident.number, access.user.id, incident.version,
+    )
+    return _detail(session, incident, pipeline_name)
+
+
+@router.post("/{incident_id}/acknowledge", response_model=IncidentOut)
+def acknowledge_incident(
+    incident_id: uuid.UUID,
+    body: IncidentChange,
+    access: WorkspaceAccess = Depends(require_role(Role.ENGINEER)),
+    session: Session = Depends(get_session),
+) -> IncidentOut:
+    """Someone is looking at it: `open` → `acknowledged`. Later failures still join it."""
+    return _change_status(session, access, incident_id, body, IncidentStatus.ACKNOWLEDGED)
+
+
+@router.post("/{incident_id}/resolve", response_model=IncidentOut)
+def resolve_incident(
+    incident_id: uuid.UUID,
+    body: IncidentChange,
+    access: WorkspaceAccess = Depends(require_role(Role.ENGINEER)),
+    session: Session = Depends(get_session),
+) -> IncidentOut:
+    """Fixed: `open`/`acknowledged` → `resolved` (final). The next failure opens a new incident."""
+    return _change_status(session, access, incident_id, body, IncidentStatus.RESOLVED)

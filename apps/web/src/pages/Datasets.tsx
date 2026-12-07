@@ -158,6 +158,9 @@ export function Datasets() {
       {workspace.state === "ready" && (
         <p className="muted">Your role: {workspace.data.role}</p>
       )}
+      <p>
+        <Link to={`/workspaces/${workspaceId}/incidents`}>Pipeline incidents</Link>
+      </p>
 
       {freshness.state === "ready" && <FreshnessSummary counts={freshness.data.counts} />}
       {freshness.state === "error" && (

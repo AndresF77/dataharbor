@@ -19,7 +19,10 @@ export function Workspaces() {
             {load.data.map((workspace) => (
               <li key={workspace.id}>
                 <Link to={`/workspaces/${workspace.id}/datasets`}>{workspace.name}</Link>
-                <span className="muted"> · {workspace.slug} · your role: {workspace.role}</span>
+                <span className="muted"> · {workspace.slug} · your role: {workspace.role} · </span>
+                <Link to={`/workspaces/${workspace.id}/incidents`}>
+                  Incidents<span className="visually-hidden"> in {workspace.name}</span>
+                </Link>
               </li>
             ))}
           </ul>

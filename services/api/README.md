@@ -270,8 +270,24 @@ concurrent failures on PostgreSQL); a partial unique index allows one
 unresolved incident per pipeline, and `incident_runs` is keyed by run, so a
 run is never counted twice. CHECKs tie `acknowledged_at` to every status but
 `open` and `resolved_at` to `resolved`. Incident log lines carry ids and
-counts only — never error summaries or task messages. Acknowledging and
-resolving come next.
+counts only — never error summaries or task messages.
+
+People respond with the incident `version` they last read (engineer role):
+
+| Call | Allowed from | Result |
+|---|---|---|
+| `POST …/incidents/{id}/acknowledge` `{"version": n}` | `open` | `acknowledged`, `acknowledged_at`/`_by_user_id` set; later failures still join it |
+| `POST …/incidents/{id}/resolve` `{"version": n}` | `open`, `acknowledged` | `resolved` (final); resolving an `open` incident also acknowledges it. The next failure opens a new incident |
+
+Both lock the incident row, add 1 to `version` and answer with the full
+incident. A `409` carries `details.reason`: `stale_version` (someone else
+changed it, or a new failure joined it, since `n` was read) or
+`invalid_transition` (e.g. acknowledging a resolved incident), plus the
+current `status` and `current_version`. Viewers get `403`, other workspaces
+`404`. On PostgreSQL, 8 concurrent acknowledges with one version give one
+`200` and seven `stale_version`, and a resolve racing a new failure either
+wins (the failure opens `INC-2`) or is refused as stale — the failure is
+counted once either way.
 
 ## Freshness rules
 

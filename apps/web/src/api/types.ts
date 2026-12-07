@@ -129,3 +129,57 @@ export interface QualityResult {
   evaluated_by_user_id: string | null;
   evaluated_at: string;
 }
+
+export type IncidentStatus = "open" | "acknowledged" | "resolved";
+export type IncidentAction = "acknowledge" | "resolve";
+export type RunTrigger = "scheduled" | "manual" | "backfill";
+
+export const INCIDENT_STATUSES: readonly IncidentStatus[] = ["open", "acknowledged", "resolved"];
+
+export interface IncidentSummary {
+  id: string;
+  number: number;
+  /** `INC-<number>` */
+  reference: string;
+  status: IncidentStatus;
+  title: string;
+  pipeline_id: string;
+  pipeline_name: string;
+  failure_count: number;
+  first_run_id: string;
+  last_run_id: string;
+  first_failed_at: string;
+  last_failed_at: string;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+  version: number;
+}
+
+export interface IncidentPage {
+  items: IncidentSummary[];
+  next_cursor: string | null;
+}
+
+export interface FailedTask {
+  task_id: string;
+  dataset_id: string | null;
+  message: string;
+}
+
+export interface IncidentRun {
+  run_id: string;
+  external_run_id: string;
+  trigger: RunTrigger;
+  business_date: string;
+  error_summary: string | null;
+  finished_at: string | null;
+  failed_tasks: FailedTask[];
+}
+
+export interface IncidentDetail extends IncidentSummary {
+  acknowledged_by_user_id: string | null;
+  resolved_by_user_id: string | null;
+  /** Newest business date first, at most 100. */
+  runs: IncidentRun[];
+  runs_truncated: boolean;
+}

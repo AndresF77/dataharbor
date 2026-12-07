@@ -4,6 +4,10 @@ import type {
   DatasetLineage,
   DatasetPage,
   FreshnessList,
+  IncidentAction,
+  IncidentDetail,
+  IncidentPage,
+  IncidentStatus,
   Layer,
   Member,
   QualityResult,
@@ -17,18 +21,27 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string | null;
+  /** The envelope's machine-readable `details`, when the API sent any. */
+  readonly details: unknown;
 
-  constructor(status: number, code: string, message: string, requestId: string | null) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    requestId: string | null,
+    details: unknown = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.details = details;
   }
 }
 
 interface ErrorEnvelope {
-  error?: { code?: unknown; message?: unknown; request_id?: unknown };
+  error?: { code?: unknown; message?: unknown; request_id?: unknown; details?: unknown };
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
@@ -46,7 +59,7 @@ async function toApiError(response: Response): Promise<ApiError> {
     typeof error?.request_id === "string"
       ? error.request_id
       : response.headers.get("x-request-id");
-  return new ApiError(response.status, code, message, requestId);
+  return new ApiError(response.status, code, message, requestId, error?.details ?? null);
 }
 
 /** GET a JSON resource with the caller's bearer token. Network failures become status 0. */
@@ -59,6 +72,26 @@ export async function getJson<T>(path: string, token: string, signal?: AbortSign
     });
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
+    throw new ApiError(0, "network_error", "The DataHarbor API could not be reached", null);
+  }
+  if (!response.ok) throw await toApiError(response);
+  return (await response.json()) as T;
+}
+
+/** POST a JSON body with the caller's bearer token; same error handling as `getJson`. */
+export async function postJson<T>(path: string, token: string, body: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  } catch {
     throw new ApiError(0, "network_error", "The DataHarbor API could not be reached", null);
   }
   if (!response.ok) throw await toApiError(response);
@@ -180,4 +213,52 @@ export function listQualityResults(
     token,
     signal,
   );
+}
+
+export interface IncidentQuery {
+  /** Statuses to include; empty means every status. */
+  statuses?: readonly IncidentStatus[];
+  cursor?: string | null;
+  limit?: number;
+}
+
+export function incidentsPath(workspaceId: string, query: IncidentQuery = {}): string {
+  const params = new URLSearchParams();
+  for (const status of query.statuses ?? []) params.append("status", status);
+  if (query.limit) params.set("limit", String(query.limit));
+  if (query.cursor) params.set("cursor", query.cursor);
+  const qs = params.toString();
+  return `${ws(workspaceId)}/incidents${qs ? `?${qs}` : ""}`;
+}
+
+export function listIncidents(
+  token: string,
+  workspaceId: string,
+  query: IncidentQuery = {},
+  signal?: AbortSignal,
+) {
+  return getJson<IncidentPage>(incidentsPath(workspaceId, query), token, signal);
+}
+
+const inc = (workspaceId: string, incidentId: string) =>
+  `${ws(workspaceId)}/incidents/${encodeURIComponent(incidentId)}`;
+
+export function getIncident(
+  token: string,
+  workspaceId: string,
+  incidentId: string,
+  signal?: AbortSignal,
+) {
+  return getJson<IncidentDetail>(inc(workspaceId, incidentId), token, signal);
+}
+
+/** Acknowledge or resolve, based on the `version` the page last showed. */
+export function changeIncident(
+  token: string,
+  workspaceId: string,
+  incidentId: string,
+  action: IncidentAction,
+  version: number,
+) {
+  return postJson<IncidentDetail>(`${inc(workspaceId, incidentId)}/${action}`, token, { version });
 }
