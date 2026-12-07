@@ -156,3 +156,6 @@ class ApiClient:
             params={"business_date": business_date.isoformat(), "limit": "200"},
         )
         return body["items"]
+
+    def backfill(self, backfill_id: str) -> dict:
+        return self._call("GET", f"/backfills/{backfill_id}")[1]

@@ -688,6 +688,7 @@ class IncidentRun(Base):
 
 class BackfillStatus(str, enum.Enum):
     PREVIEWED = "previewed"
+    STARTED = "started"
 
 
 class BackfillRequest(Base):
@@ -705,6 +706,9 @@ class BackfillRequest(Base):
     __table_args__ = (
         CheckConstraint("number >= 1", name="number_positive"),
         CheckConstraint(f"status IN ({_values(BackfillStatus)})", name="status_valid"),
+        CheckConstraint(
+            "(status = 'started') = (started_at IS NOT NULL)", name="started_iff_status"
+        ),
         CheckConstraint("business_date_to >= business_date_from", name="date_range_ordered"),
         CheckConstraint("partition_count BETWEEN 1 AND 92", name="partition_count_range"),
         CheckConstraint(
@@ -758,9 +762,28 @@ class BackfillRequest(Base):
     requested_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class BackfillRun(Base):
+    """The `backfill` pipeline run a started backfill created for one business date."""
+
+    __tablename__ = "backfill_runs"
+    __table_args__ = (UniqueConstraint("run_id"),)
+
+    backfill_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("backfill_requests.id", ondelete="CASCADE"), primary_key=True
+    )
+    business_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("pipeline_runs.id", ondelete="CASCADE")
     )

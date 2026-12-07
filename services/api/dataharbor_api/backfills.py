@@ -1,9 +1,10 @@
-"""Backfill previews: `/v1/workspaces/{workspace_id}/backfills`.
+"""Backfills: `/v1/workspaces/{workspace_id}/backfills`.
 
 Before a pipeline re-runs a range of business dates, an engineer asks for a
 preview (`POST …/backfills/preview`) and reviews what it would do. Nothing
 runs and no run changes: the preview is computed from the run history and
 stored as a `BF-n` request so it can be read back and reviewed later.
+`POST …/backfills/{id}/start` then runs it (see "Starting" below).
 
 For every business date in the inclusive range (at most 92, none in the
 future, UTC) the runs of that date decide: a run still in progress blocks
@@ -33,6 +34,21 @@ request (`200`, `Idempotent-Replayed: true`) even if runs changed meanwhile;
 the same key with another body is `409` with `details.reason`
 `idempotency_key_reused`. Previews need the engineer role; viewers can list
 and read them. Log lines carry ids and counts, never the free-text reason.
+
+Starting: `POST …/backfills/{id}/start` with the preview's `plan_sha256`
+(engineer). Under a lock on the pipeline row the plan is computed again from
+the current runs; if its digest differs the start is refused (`409`
+`plan_changed` with the dates that changed) and nothing is created. Otherwise
+one `running` pipeline run with trigger `backfill` and the orchestrator run id
+`backfill__BF-<n>__<date>` is created per `run` date, linked in
+`backfill_runs`, and the backfill becomes `started`, all in one transaction.
+The orchestrator (`python -m dataharbor_worker backfill`) starts those run
+ids again, which returns the existing runs, so a retried or repeated worker
+never runs a date twice. Starting again with the same digest returns the
+backfill unchanged (`Idempotent-Replayed: true`); another digest is `409`
+`stale_preview`; a preview without `run` dates is `409` `nothing_to_run`.
+The detail lists the backfill's runs with their current status and counts
+them in `progress`. Failed backfill runs open or join incidents like any run.
 """
 
 import base64
@@ -56,6 +72,7 @@ from dataharbor_api.incidents import reference as incident_reference
 from dataharbor_api.lineage import current_import
 from dataharbor_api.models import (
     BackfillRequest,
+    BackfillRun,
     BackfillStatus,
     Dataset,
     Incident,
@@ -131,6 +148,28 @@ class OpenIncident(BaseModel):
     status: IncidentStatus
 
 
+class BackfillStartIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plan_sha256: str = Field(
+        pattern=r"^[0-9a-f]{64}$", description="The `plan_sha256` of the preview that was reviewed"
+    )
+
+
+class BackfillRunOut(BaseModel):
+    business_date: date
+    run_id: uuid.UUID
+    external_run_id: str
+    status: RunStatus
+    finished_at: datetime | None
+
+
+class BackfillProgress(BaseModel):
+    running: int
+    succeeded: int
+    failed: int
+
+
 class BackfillCounts(BaseModel):
     partitions: int
     run: int
@@ -161,6 +200,10 @@ class BackfillOut(BackfillSummary):
     open_incident: OpenIncident | None
     warnings: list[str]
     plan_sha256: str
+    started_at: datetime | None
+    started_by_user_id: uuid.UUID | None
+    runs: list[BackfillRunOut] = Field(description="One `backfill` run per `run` date once started")
+    progress: BackfillProgress | None = Field(description="Run outcomes; null until started")
 
 
 class BackfillPage(BaseModel):
@@ -444,7 +487,40 @@ def _summary(row: BackfillRequest, pipeline_name: str) -> dict:
     }
 
 
+def external_run_id(number: int, day: date) -> str:
+    """The orchestrator run id of a backfill's run for one date; the worker starts it again."""
+    return f"backfill__{reference(number)}__{day.isoformat()}"
+
+
+def _runs(session: Session, row: BackfillRequest) -> list[BackfillRunOut]:
+    rows = session.execute(
+        select(BackfillRun.business_date, PipelineRun)
+        .join(PipelineRun, PipelineRun.id == BackfillRun.run_id)
+        .where(BackfillRun.backfill_id == row.id)
+        .order_by(BackfillRun.business_date)
+    ).all()
+    return [
+        BackfillRunOut(
+            business_date=day,
+            run_id=run.id,
+            external_run_id=run.external_run_id,
+            status=RunStatus(run.status),
+            finished_at=run.finished_at,
+        )
+        for day, run in rows
+    ]
+
+
 def _detail(session: Session, row: BackfillRequest, pipeline_name: str) -> BackfillOut:
+    runs = _runs(session, row)
+    progress = None
+    if row.status == BackfillStatus.STARTED.value:
+        statuses = [r.status for r in runs]
+        progress = BackfillProgress(
+            running=statuses.count(RunStatus.RUNNING),
+            succeeded=statuses.count(RunStatus.SUCCEEDED),
+            failed=statuses.count(RunStatus.FAILED),
+        )
     return BackfillOut(
         **_summary(row, pipeline_name),
         reason=row.reason,
@@ -454,6 +530,10 @@ def _detail(session: Session, row: BackfillRequest, pipeline_name: str) -> Backf
         open_incident=_open_incident(session, row.pipeline_id),
         warnings=list(row.warnings),
         plan_sha256=row.plan_sha256,
+        started_at=row.started_at,
+        started_by_user_id=row.started_by_user_id,
+        runs=runs,
+        progress=progress,
     )
 
 
@@ -596,3 +676,107 @@ def get_backfill(
     if row is None:
         raise HTTPException(404, "Backfill not found")
     return _detail(session, row[0], row[1])
+
+
+def _load_backfill(
+    session: Session, workspace_id: uuid.UUID, backfill_id: uuid.UUID, *, lock: bool = False
+) -> BackfillRequest:
+    query = select(BackfillRequest).where(
+        BackfillRequest.id == backfill_id, BackfillRequest.workspace_id == workspace_id
+    )
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    row = session.scalar(query)
+    if row is None:
+        raise HTTPException(404, "Backfill not found")
+    return row
+
+
+@router.post("/{backfill_id}/start", response_model=BackfillOut)
+def start_backfill(
+    backfill_id: uuid.UUID,
+    body: BackfillStartIn,
+    response: Response,
+    access: WorkspaceAccess = Depends(require_role(Role.ENGINEER)),
+    session: Session = Depends(get_session),
+) -> BackfillOut:
+    """Create one `backfill` run per `run` date of the reviewed preview, exactly once.
+
+    The plan is computed again under a lock on the pipeline row; it must still
+    have the digest of the preview (`plan_changed` otherwise), so nothing runs
+    that was not reviewed. Starting an already started backfill with the same
+    digest returns it unchanged (`Idempotent-Replayed: true`).
+    """
+    row = _load_backfill(session, access.workspace.id, backfill_id)
+    # Pipeline row first, then the backfill: every start of this pipeline queues
+    # here, so two backfills over the same dates cannot both create runs.
+    pipeline = session.scalar(
+        select(Pipeline).where(Pipeline.id == row.pipeline_id).with_for_update()
+    )
+    row = _load_backfill(session, access.workspace.id, backfill_id, lock=True)
+
+    if body.plan_sha256 != row.plan_sha256:
+        raise ApiError(
+            409,
+            "This is not the plan of the preview; read the backfill again and review it",
+            {"reason": "stale_preview", "plan_sha256": row.plan_sha256},
+        )
+    if row.status == BackfillStatus.STARTED.value:
+        session.rollback()
+        response.headers["Idempotent-Replayed"] = "true"
+        return _detail(session, row, pipeline.name)
+    if row.run_count == 0:
+        raise ApiError(409, "The preview has no dates to run", {"reason": "nothing_to_run"})
+
+    dates = _business_dates(row.business_date_from, row.business_date_to)
+    written = _written_datasets(session, pipeline)
+    plan = _build_plan(session, pipeline, dates, row.rerun_succeeded, written)
+    current = plan_digest(pipeline.id, plan)
+    if current != row.plan_sha256:
+        session.rollback()
+        changed = [
+            new["business_date"]
+            for old, new in zip(row.plan, plan, strict=True)
+            if (old["action"], old["reason"], (old["latest_run"] or {}).get("id"))
+            != (new["action"], new["reason"], (new["latest_run"] or {}).get("id"))
+        ]
+        raise ApiError(
+            409,
+            "The run history changed since the preview; preview the dates again",
+            {"reason": "plan_changed", "current_plan_sha256": current, "changed_dates": changed},
+        )
+
+    try:
+        for entry in plan:
+            if entry["action"] != "run":
+                continue
+            day = date.fromisoformat(entry["business_date"])
+            run = PipelineRun(
+                pipeline_id=pipeline.id,
+                external_run_id=external_run_id(row.number, day),
+                trigger=RunTrigger.BACKFILL.value,
+                business_date=day,
+                status=RunStatus.RUNNING.value,
+                started_by_user_id=access.user.id,
+            )
+            session.add(run)
+            session.flush()
+            session.add(BackfillRun(backfill_id=row.id, business_date=day, run_id=run.id))
+        row.status = BackfillStatus.STARTED.value
+        row.started_at = datetime.now(timezone.utc)
+        row.started_by_user_id = access.user.id
+        session.commit()
+    except IntegrityError:
+        # A run id of this backfill was already used outside it; nothing is kept.
+        session.rollback()
+        raise ApiError(
+            409,
+            "A run with one of this backfill's run ids already exists",
+            {"reason": "run_id_taken"},
+        ) from None
+    session.refresh(row)
+    logger.info(
+        "backfill started backfill=%s number=%s pipeline=%s runs=%s",
+        row.id, row.number, pipeline.id, row.run_count,
+    )
+    return _detail(session, row, pipeline.name)

@@ -336,7 +336,37 @@ Keys are per user. Viewers get `403` on preview but can list and read;
 other workspaces get `404`. Numbers are taken under the workspace row lock
 (8 concurrent previews on PostgreSQL → 8 consecutive numbers; 10 concurrent
 previews with one key → one row). Log lines carry ids and counts, never the
-reason text. Approving and running a preview comes next.
+reason text.
+
+### Starting a backfill
+
+```http
+POST /v1/workspaces/{id}/backfills/{backfill_id}/start
+{"plan_sha256": "<the preview's plan_sha256>"}
+```
+
+Engineers start the preview they reviewed by sending its `plan_sha256`
+(another digest → `409` `stale_preview`). Under a lock on the pipeline row
+the plan is computed again from the current runs. If it no longer matches
+(a run finished, a retry started, another backfill took the dates) the start
+is refused with `409` `plan_changed`, `current_plan_sha256` and
+`changed_dates`, and nothing is created — preview again. Otherwise, in one
+transaction, every `run` date gets a `running` pipeline run with trigger
+`backfill` and orchestrator run id `backfill__BF-<n>__<date>`, linked in
+`backfill_runs`, and the backfill becomes `started` (`started_at`,
+`started_by_user_id`). `skip` and `blocked` dates get no run. A preview
+without `run` dates is `409` `nothing_to_run`; `409` `run_id_taken` if one
+of those run ids was already used outside the backfill.
+
+Starting again with the same digest returns the backfill unchanged (`200`,
+`Idempotent-Replayed: true`). The detail lists `runs` (date, run id, run id
+for the orchestrator, current status, `finished_at`) and `progress`
+(`running`/`succeeded`/`failed`; `null` until started). The worker
+(`python -m dataharbor_worker backfill --backfill-id …`) starts each run id
+again, which returns the existing run, so a date is never run twice; failed
+backfill runs open or join the pipeline's incident like any failed run.
+Once a backfill's runs are finished, a new preview of the same dates skips
+them. Migration `0013` refuses to roll back after a backfill was started.
 
 ## Freshness rules
 

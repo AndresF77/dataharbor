@@ -48,6 +48,12 @@ before anything runs.
 - The free-text `reason` is stored but never logged.
 - A preview is a snapshot: it is not refreshed when runs change. A stale
   preview is detected by its digest, not updated in place.
-- Approval and execution (creating `backfill` runs for the `run` dates,
-  idempotently) are the next step and will extend the status set, which is
-  `previewed` only for now.
+- Starting (added with migration `0013`): `POST …/backfills/{id}/start`
+  takes the reviewed `plan_sha256`, recomputes the plan under a lock on the
+  pipeline row and refuses (`plan_changed`) if the digest moved. Otherwise it
+  creates one `backfill` run per `run` date with the run id
+  `backfill__BF-<n>__<date>`, links them in `backfill_runs` and sets the
+  status to `started`, in one transaction. The worker starts those run ids
+  again, which returns the existing runs, so repeating a start or a worker
+  never runs a date twice. There is no separate approval step: the
+  engineer who starts the backfill is the reviewer.
