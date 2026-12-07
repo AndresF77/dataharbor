@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  api:
+    name: API tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: services/api/pyproject.toml
+      - name: Install
+        run: pip install -e '.[test]'
+      - name: Test
+        run: python -m pytest -q
+
+  migrations:
+    name: Migrations on PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16.6-bookworm
+        env:
+          POSTGRES_USER: dataharbor
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: dataharbor
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dataharbor"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql+psycopg://dataharbor:ci-only-password@127.0.0.1:5432/dataharbor
+    defaults:
+      run:
+        working-directory: services/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: services/api/pyproject.toml
+      - name: Install
+        run: pip install -e .
+      - name: Upgrade, downgrade to base and upgrade again
+        run: |
+          python - <<'PY'
+          import os
+          from sqlalchemy import create_engine
+          from dataharbor_api.migrations import current_revision, downgrade, head_revision, upgrade
+
+          url = os.environ["DATABASE_URL"]
+          head = head_revision(url)
+
+          def revision():
+              engine = create_engine(url)
+              with engine.connect() as connection:
+                  rev = current_revision(connection)
+              engine.dispose()
+              return rev
+
+          upgrade(url)
+          assert revision() == head, revision()
+          downgrade(url, "base")
+          assert revision() is None, revision()
+          upgrade(url)
+          assert revision() == head, revision()
+          print(f"migrations up/down/up OK at {head}")
+          PY
+
+  worker:
+    name: Worker and dbt tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.6-bookworm
+        env:
+          POSTGRES_USER: dataharbor
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: warehouse
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dataharbor"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATAHARBOR_TEST_WAREHOUSE_HOST: 127.0.0.1
+      DATAHARBOR_TEST_WAREHOUSE_PORT: "5432"
+      DATAHARBOR_TEST_WAREHOUSE_DB: warehouse
+      DATAHARBOR_TEST_WAREHOUSE_USER: dataharbor
+      DATAHARBOR_TEST_WAREHOUSE_PASSWORD: ci-only-password
+    defaults:
+      run:
+        working-directory: services/worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            services/api/pyproject.toml
+            services/worker/pyproject.toml
+      - name: Install
+        # The worker tests drive the real API in-process.
+        run: pip install -e ../api -e '.[test,warehouse,dbt]'
+      - name: Test (incl. dbt build on PostgreSQL)
+        run: python -m pytest -q -rs
+
+  fixtures:
+    name: Fixture generator tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/fixtures
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install
+        run: pip install -e . pytest==8.3.4
+      - name: Test
+        run: python -m pytest -q
+
+  web:
+    name: Web typecheck, test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
