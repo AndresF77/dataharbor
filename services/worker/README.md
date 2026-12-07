@@ -100,6 +100,22 @@ python3 -m dataharbor_worker ingest --business-date 2026-02-23
 
 Prints the finished run; exit code 1 if it failed.
 
+### Backfills
+
+Start a reviewed backfill through the API (see the API README, "Starting a
+backfill"), then run its dates:
+
+```bash
+python3 -m dataharbor_worker backfill --backfill-id <backfill id>
+```
+
+Each backfill run still `running` is ingested under its own run id
+(`backfill__BF-<n>__<date>`); runs that already finished are left alone and
+reported as `already_finished`. Running the command again, or after a crash
+halfway, lands nothing twice. Prints one line per date and the backfill's
+progress; exit code 1 if a date failed, 2 if the backfill isn't started or
+belongs to another pipeline.
+
 ## Tests
 
 The tests drive the real API in-process (SQLite, in-memory object store), so

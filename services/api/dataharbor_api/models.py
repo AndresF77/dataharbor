@@ -18,6 +18,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -589,3 +590,200 @@ class LineageEdge(Base):
     )
     upstream_node: Mapped[str] = mapped_column(String(255))
     downstream_node: Mapped[str] = mapped_column(String(255))
+
+
+
+class IncidentStatus(str, enum.Enum):
+    OPEN = "open"
+    ACKNOWLEDGED = "acknowledged"
+    RESOLVED = "resolved"
+
+
+class Incident(Base):
+    """A pipeline failure that needs a person's attention.
+
+    A failed run opens one for its pipeline. While that incident is not
+    resolved, later failed runs of the same pipeline join it (a partial unique
+    index allows one unresolved incident per pipeline), so a broken nightly
+    job is one incident with several occurrences, not one per night.
+    `number` is a per-workspace sequence (`INC-1`, `INC-2`, ...).
+    """
+
+    __tablename__ = "incidents"
+    __table_args__ = (
+        CheckConstraint("number >= 1", name="number_positive"),
+        CheckConstraint(f"status IN ({_values(IncidentStatus)})", name="status_valid"),
+        CheckConstraint("length(title) BETWEEN 1 AND 200", name="title_length"),
+        CheckConstraint("failure_count >= 1", name="failure_count_positive"),
+        CheckConstraint("last_failed_at >= first_failed_at", name="failure_times_ordered"),
+        CheckConstraint(
+            "(status = 'open') = (acknowledged_at IS NULL)", name="acknowledged_unless_open"
+        ),
+        CheckConstraint(
+            "(status = 'resolved') = (resolved_at IS NOT NULL)", name="resolved_iff_resolved_at"
+        ),
+        CheckConstraint("version >= 1", name="version_positive"),
+        UniqueConstraint("workspace_id", "number"),
+        Index(
+            "uq_incidents_one_unresolved_per_pipeline",
+            "pipeline_id",
+            unique=True,
+            sqlite_where=text("status <> 'resolved'"),
+            postgresql_where=text("status <> 'resolved'"),
+        ),
+        Index("ix_incidents_workspace_status", "workspace_id", "status", "number"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    pipeline_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("pipelines.id", ondelete="CASCADE")
+    )
+    number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default=IncidentStatus.OPEN.value)
+    title: Mapped[str] = mapped_column(String(200))
+    first_run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("pipeline_runs.id", ondelete="CASCADE")
+    )
+    last_run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("pipeline_runs.id", ondelete="CASCADE")
+    )
+    failure_count: Mapped[int] = mapped_column(Integer, default=1)
+    first_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    acknowledged_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class IncidentRun(Base):
+    """A failed run counted in an incident. A run belongs to at most one incident."""
+
+    __tablename__ = "incident_runs"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("pipeline_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    linked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class BackfillStatus(str, enum.Enum):
+    PREVIEWED = "previewed"
+    STARTED = "started"
+
+
+class BackfillRequest(Base):
+    """A previewed backfill: which business dates of a pipeline would run again, and why.
+
+    The preview is stored as computed (`plan`, `affected_datasets`) together
+    with `plan_sha256`, a digest of the per-date decisions, so the plan a
+    person reviewed can be compared with the runs as they are later.
+    `number` is a per-workspace sequence (`BF-1`, `BF-2`, ...). A preview
+    sent again with the same `Idempotency-Key` by the same user returns the
+    stored row instead of a second one.
+    """
+
+    __tablename__ = "backfill_requests"
+    __table_args__ = (
+        CheckConstraint("number >= 1", name="number_positive"),
+        CheckConstraint(f"status IN ({_values(BackfillStatus)})", name="status_valid"),
+        CheckConstraint(
+            "(status = 'started') = (started_at IS NOT NULL)", name="started_iff_status"
+        ),
+        CheckConstraint("business_date_to >= business_date_from", name="date_range_ordered"),
+        CheckConstraint("partition_count BETWEEN 1 AND 92", name="partition_count_range"),
+        CheckConstraint(
+            "run_count >= 0 AND skip_count >= 0 AND blocked_count >= 0 "
+            "AND run_count + skip_count + blocked_count = partition_count",
+            name="counts_add_up",
+        ),
+        CheckConstraint("length(reason) BETWEEN 1 AND 500", name="reason_length"),
+        CheckConstraint("length(plan_sha256) = 64", name="plan_sha256_length"),
+        CheckConstraint("length(request_sha256) = 64", name="request_sha256_length"),
+        CheckConstraint(
+            "idempotency_key IS NULL OR length(idempotency_key) BETWEEN 1 AND 128",
+            name="idempotency_key_length",
+        ),
+        UniqueConstraint("workspace_id", "number"),
+        UniqueConstraint(
+            "workspace_id",
+            "requested_by_user_id",
+            "idempotency_key",
+            name="uq_backfill_requests_idempotency",
+        ),
+        Index("ix_backfill_requests_pipeline", "pipeline_id", "number"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    pipeline_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("pipelines.id", ondelete="CASCADE")
+    )
+    number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default=BackfillStatus.PREVIEWED.value)
+    business_date_from: Mapped[date] = mapped_column(Date)
+    business_date_to: Mapped[date] = mapped_column(Date)
+    rerun_succeeded: Mapped[bool] = mapped_column(Boolean)
+    reason: Mapped[str] = mapped_column(String(500))
+    partition_count: Mapped[int] = mapped_column(Integer)
+    run_count: Mapped[int] = mapped_column(Integer)
+    skip_count: Mapped[int] = mapped_column(Integer)
+    blocked_count: Mapped[int] = mapped_column(Integer)
+    plan: Mapped[list] = mapped_column(JSON)
+    affected_datasets: Mapped[list] = mapped_column(JSON)
+    warnings: Mapped[list] = mapped_column(JSON)
+    lineage_import_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lineage_imports.id", ondelete="SET NULL")
+    )
+    plan_sha256: Mapped[str] = mapped_column(String(64))
+    request_sha256: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    requested_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class BackfillRun(Base):
+    """The `backfill` pipeline run a started backfill created for one business date."""
+
+    __tablename__ = "backfill_runs"
+    __table_args__ = (UniqueConstraint("run_id"),)
+
+    backfill_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("backfill_requests.id", ondelete="CASCADE"), primary_key=True
+    )
+    business_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("pipeline_runs.id", ondelete="CASCADE")
+    )

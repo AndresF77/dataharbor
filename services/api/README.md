@@ -57,7 +57,11 @@ export DATAHARBOR_DATABASE_URL=postgresql+psycopg://dataharbor:<POSTGRES_PASSWOR
 | `POST …/pipelines/{pipeline_id}/runs` | Open a run for a business date (engineer+); same `external_run_id` again → `200` with the same run |
 | `GET …/runs/{run_id}` | One run with its task outcomes (viewer+) |
 | `POST …/runs/{run_id}/tasks` | Record a task outcome once (engineer+) |
-| `POST …/runs/{run_id}/finish` | Close the run as `succeeded` or `failed` (engineer+) |
+| `POST …/runs/{run_id}/finish` | Close the run as `succeeded` or `failed` (engineer+); a failure opens or joins the pipeline's incident |
+| `GET /v1/workspaces/{id}/incidents` | Failure incidents, newest first; repeatable `status`, `pipeline_id`, `limit` 1–200, `cursor` (viewer+) |
+| `GET /v1/workspaces/{id}/incidents/{incident_id}` | One incident with its failed runs and their failed tasks (viewer+) |
+| `POST /v1/workspaces/{id}/backfills/preview` | Preview a backfill of a pipeline's business dates and store it as `BF-<n>` (engineer+); nothing runs; optional `Idempotency-Key` |
+| `GET /v1/workspaces/{id}/backfills`, `GET …/backfills/{backfill_id}` | Backfill previews, newest first (`pipeline_id`, `limit` 1–200, `cursor`), or one with its plan (viewer+) |
 | `GET /v1/workspaces/{id}/datasets/{dataset_id}/freshness-rule` | The dataset's freshness rule (viewer+) |
 | `PUT …/freshness-rule` | Create (no `version`) or replace (current `version`) the rule (engineer+) |
 | `DELETE …/freshness-rule` | Remove the rule (engineer+) |
@@ -244,6 +248,126 @@ order, so paging never skips or repeats a run. The index
 `ix_pipeline_runs_history` (`pipeline_id, business_date, id`) backs this
 order.
 
+## Incidents
+
+A run finished as `failed` opens a failure incident for its pipeline in the
+same transaction ([ADR 0003](../../docs/adr/0003-incidents-from-failed-runs.md)).
+Clients cannot create incidents.
+
+| Situation | Result |
+|---|---|
+| No unresolved incident for the pipeline | New `open` incident `INC-<n>` (`n` counts per workspace), titled `<pipeline> failed` |
+| The pipeline already has an `open` or `acknowledged` incident | The run joins it: `failure_count` + 1, `last_run_id`/`last_failed_at` move to the newest failure, `version` + 1; the status stays |
+| The pipeline's earlier incident is `resolved` | A new incident with the next number |
+| The same finish is sent again | Nothing changes; the run is counted once |
+
+Runs show the incident they are counted in as `incident_id` (null unless
+failed). `GET …/incidents/{id}` lists up to 100 counted runs, newest
+business date first, each with its `error_summary` and failed tasks;
+`runs_truncated` says whether there are more.
+
+The workspace row is locked while an incident is chosen or numbered, so
+failures finishing at the same moment join one incident (checked with 12
+concurrent failures on PostgreSQL); a partial unique index allows one
+unresolved incident per pipeline, and `incident_runs` is keyed by run, so a
+run is never counted twice. CHECKs tie `acknowledged_at` to every status but
+`open` and `resolved_at` to `resolved`. Incident log lines carry ids and
+counts only — never error summaries or task messages.
+
+People respond with the incident `version` they last read (engineer role):
+
+| Call | Allowed from | Result |
+|---|---|---|
+| `POST …/incidents/{id}/acknowledge` `{"version": n}` | `open` | `acknowledged`, `acknowledged_at`/`_by_user_id` set; later failures still join it |
+| `POST …/incidents/{id}/resolve` `{"version": n}` | `open`, `acknowledged` | `resolved` (final); resolving an `open` incident also acknowledges it. The next failure opens a new incident |
+
+Both lock the incident row, add 1 to `version` and answer with the full
+incident. A `409` carries `details.reason`: `stale_version` (someone else
+changed it, or a new failure joined it, since `n` was read) or
+`invalid_transition` (e.g. acknowledging a resolved incident), plus the
+current `status` and `current_version`. Viewers get `403`, other workspaces
+`404`. On PostgreSQL, 8 concurrent acknowledges with one version give one
+`200` and seven `stale_version`, and a resolve racing a new failure either
+wins (the failure opens `INC-2`) or is refused as stale — the failure is
+counted once either way.
+
+## Backfills
+
+Before a pipeline re-runs past business dates, an engineer previews the
+backfill ([ADR 0004](../../docs/adr/0004-backfill-previews.md)). The preview
+runs nothing and changes no run; it is stored as `BF-<n>` (per workspace)
+so it can be read back and reviewed.
+
+```http
+POST /v1/workspaces/{id}/backfills/preview
+Idempotency-Key: bf-2026-03-early        # optional
+{"pipeline_id": "…", "business_date_from": "2026-03-01",
+ "business_date_to": "2026-03-05", "rerun_succeeded": false,
+ "reason": "Orders file re-delivered with corrected amounts"}
+```
+
+The range is inclusive, at most 92 business dates, none after today (UTC);
+`reason` is 1–500 characters and not blank. For each date, a run still in
+progress blocks it; otherwise the run that finished last decides:
+
+| Runs of the date | `action` | `reason` |
+|---|---|---|
+| none | `run` | `never_run` |
+| last finished run `failed` | `run` | `last_run_failed` |
+| last finished run `succeeded` | `skip` (`run` with `rerun_succeeded`) | `already_succeeded` (`rerun_requested`) |
+| one still `running` | `blocked` | `run_in_progress` |
+
+Each date also shows its deciding run (`latest_run`), how many runs it has
+had and how many files are landed for it in the datasets the pipeline has
+reported writing (task reports with a `dataset_id`). `affected_datasets`
+lists those written datasets (`distance` 0) and everything downstream of
+them in the current lineage import. The response adds `counts`
+(`partitions`/`run`/`skip`/`blocked`), the pipeline's unresolved incident
+(`open_incident`), `warnings` (`blocked_dates`, `nothing_to_run`,
+`no_written_datasets`, `no_lineage`) and `plan_sha256`, a SHA-256 over the
+per-date decisions and deciding run ids: the same digest later means the
+run history still gives the same plan.
+
+`201` creates a preview. With an `Idempotency-Key` (printable ASCII, up to
+128), the same key and body from the same user returns the stored preview
+(`200`, `Idempotent-Replayed: true`) even if runs changed since; the same key
+with another body is `409` with `details.reason` `idempotency_key_reused`.
+Keys are per user. Viewers get `403` on preview but can list and read;
+other workspaces get `404`. Numbers are taken under the workspace row lock
+(8 concurrent previews on PostgreSQL → 8 consecutive numbers; 10 concurrent
+previews with one key → one row). Log lines carry ids and counts, never the
+reason text.
+
+### Starting a backfill
+
+```http
+POST /v1/workspaces/{id}/backfills/{backfill_id}/start
+{"plan_sha256": "<the preview's plan_sha256>"}
+```
+
+Engineers start the preview they reviewed by sending its `plan_sha256`
+(another digest → `409` `stale_preview`). Under a lock on the pipeline row
+the plan is computed again from the current runs. If it no longer matches
+(a run finished, a retry started, another backfill took the dates) the start
+is refused with `409` `plan_changed`, `current_plan_sha256` and
+`changed_dates`, and nothing is created — preview again. Otherwise, in one
+transaction, every `run` date gets a `running` pipeline run with trigger
+`backfill` and orchestrator run id `backfill__BF-<n>__<date>`, linked in
+`backfill_runs`, and the backfill becomes `started` (`started_at`,
+`started_by_user_id`). `skip` and `blocked` dates get no run. A preview
+without `run` dates is `409` `nothing_to_run`; `409` `run_id_taken` if one
+of those run ids was already used outside the backfill.
+
+Starting again with the same digest returns the backfill unchanged (`200`,
+`Idempotent-Replayed: true`). The detail lists `runs` (date, run id, run id
+for the orchestrator, current status, `finished_at`) and `progress`
+(`running`/`succeeded`/`failed`; `null` until started). The worker
+(`python -m dataharbor_worker backfill --backfill-id …`) starts each run id
+again, which returns the existing run, so a date is never run twice; failed
+backfill runs open or join the pipeline's incident like any failed run.
+Once a backfill's runs are finished, a new preview of the same dates skips
+them. Migration `0013` refuses to roll back after a backfill was started.
+
 ## Freshness rules
 
 A dataset's `freshness_sla_minutes` is the promise shown in the registry; a
@@ -425,7 +549,10 @@ the index only. `0008` adds `freshness_rules`; rolling it back drops the
 rules only (datasets keep their SLA). `0009` adds `quality_rules` and
 `quality_results`; rolling it back drops the rules and their result
 history only. `0010` adds `lineage_imports` and `lineage_edges`; rolling it
-back drops the lineage history only.
+back drops the lineage history only. `0011` adds `incidents` and
+`incident_runs`; rolling it back drops the incidents only (runs stay, and
+past failures are not re-opened after a new upgrade). `0012` adds
+`backfill_requests`; rolling it back drops the stored previews only.
 
 ## Tests
 
@@ -445,8 +572,10 @@ landing zone (stored bytes and keys, duplicate uploads, declared
 checksums, contract failures, roles, MinIO outages, verify, no file
 contents in logs; MinIO is replaced by an in-memory store), freshness
 rules (threshold boundaries, signals, version conflicts, roles, workspace
-scoping; the clock is pinned by overriding the `utc_now` dependency), the
-seed command, and that the ORM models match the migrations. Two tests
+scoping; the clock is pinned by overriding the `utc_now` dependency),
+failure incidents (opening, joining, replays, new incident after
+resolution, filters and pages, workspace scoping, status CHECKs, the
+one-unresolved-per-pipeline index, ids-only logs), the seed command, and that the ORM models match the migrations. Two tests
 generate files with [`packages/fixtures`](../../packages/fixtures) and
 check that clean files pass the seeded contracts and that the duplicate
 order, null payment amount and renamed column defects are caught; a

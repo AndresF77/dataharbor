@@ -33,11 +33,21 @@ def error_body(
     }
 
 
+class ApiError(StarletteHTTPException):
+    """An HTTP error whose envelope carries machine-readable `details`."""
+
+    def __init__(self, status_code: int, message: str, details: Any = None) -> None:
+        super().__init__(status_code, message)
+        self.details = details
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         return JSONResponse(
-            error_body(request, exc.status_code, str(exc.detail)),
+            error_body(
+                request, exc.status_code, str(exc.detail), getattr(exc, "details", None)
+            ),
             status_code=exc.status_code,
             headers=getattr(exc, "headers", None),
         )
