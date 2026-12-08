@@ -213,6 +213,7 @@ def _load_one(client: ApiClient, conn, source_dir: Path, entries, dataset: Mappi
         return LoadOutcome(name, "failed",
                            message=f"Landed {name} file for {business_date} is not in the "
                                    "source directory")
+    assert entry is not None  # data is only read for a manifest entry
     actual = hashlib.sha256(data).hexdigest()
     if actual != latest["sha256"]:
         return LoadOutcome(name, "failed", file_sha256=actual,
@@ -256,12 +257,15 @@ def connection_settings(env: Mapping[str, str] | None = None) -> dict[str, str]:
 
 def connect(env: Mapping[str, str] | None = None):
     """Open a warehouse connection with psycopg 3, or psycopg2 inside Airflow."""
-    settings = connection_settings(env)
+    settings: dict[str, Any] = dict(connection_settings(env))
     try:
         import psycopg
+
+        return psycopg.connect(**settings)
     except ImportError:
-        try:
-            import psycopg2 as psycopg
-        except ImportError:
-            raise LoadError("Install psycopg (or psycopg2) to load the warehouse") from None
-    return psycopg.connect(**settings)
+        pass
+    try:
+        import psycopg2
+    except ImportError:
+        raise LoadError("Install psycopg (or psycopg2) to load the warehouse") from None
+    return psycopg2.connect(**settings)

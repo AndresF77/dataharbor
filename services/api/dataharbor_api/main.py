@@ -16,6 +16,7 @@ from dataharbor_api import (
     datasets,
     freshness,
     health,
+    incident_summaries,
     incidents,
     landing,
     lineage,
@@ -27,6 +28,7 @@ from dataharbor_api.config import Settings, get_settings
 from dataharbor_api.db import Database
 from dataharbor_api.errors import install_error_handlers
 from dataharbor_api.request_id import RequestIdMiddleware
+from dataharbor_api.run_summaries import make_summary_model
 from dataharbor_api.storage import MemoryObjectStore, ObjectStore, S3ObjectStore
 
 
@@ -63,6 +65,7 @@ def create_app(
     app.state.settings = settings
     app.state.database = Database(settings.database_url)
     app.state.object_store = object_store or make_object_store(settings)
+    app.state.summary_model = make_summary_model(settings.summary_model)
 
     app.add_middleware(RequestIdMiddleware)
     install_error_handlers(app)
@@ -78,5 +81,6 @@ def create_app(
     app.include_router(quality.workspace_router)
     app.include_router(lineage.router)
     app.include_router(incidents.router)
+    app.include_router(incident_summaries.router)
     app.include_router(backfills.router)
     return app

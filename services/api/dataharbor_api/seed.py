@@ -157,6 +157,7 @@ def seed_demo(session: Session) -> dict[str, str]:
         tokens[email] = token
 
     owner = session.scalar(select(User).where(User.email == DEMO_USERS[1][0]))
+    assert owner is not None, "demo users are created above"
     for name, layer, description, sla in DEMO_DATASETS:
         exists = session.scalar(
             select(Dataset.id).where(Dataset.workspace_id == workspace.id, Dataset.name == name)
@@ -179,6 +180,7 @@ def seed_demo(session: Session) -> dict[str, str]:
         dataset = session.scalar(
             select(Dataset).where(Dataset.workspace_id == workspace.id, Dataset.name == name)
         )
+        assert dataset is not None, "demo datasets are created above"
         has_contract = session.scalar(
             select(IngestionContract.id).where(IngestionContract.dataset_id == dataset.id)
         )

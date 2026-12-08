@@ -105,16 +105,24 @@ dataharbor/
 | Week 3 | **Pipelines** — Add ingestion DAG with run tracking, expose pipeline run history API, add staging and mart models | ✅ Done |
 | Week 4 | **Quality & lineage** — Add freshness rules, add data quality check engine and results, build lineage graph from dbt manifest, bootstrap React app with dataset list, add lineage and quality views | ✅ Done |
 | Week 5 | **Incidents & backfills** — Open incidents from failed runs, add incident view with acknowledgment, add backfill preview, run idempotent backfills with tests | ✅ Done |
-| Week 6 | **AI summaries & release** — Add run summary adapter with mock model and source citations, add scale, recovery and security tests, add lint, typecheck and test workflow, add setup guide, demo script and runbook | Planned |
+| Week 6 | **AI summaries & release** — Add run summary adapter with mock model and source citations, add scale, recovery and security tests, add lint, typecheck and test workflow, add setup guide, demo script and runbook | ✅ Done |
 
 ## Documentation
 
+- [Setup guide](docs/setup.md) — quick start without Docker, full Compose stack, checks
+- [Demo script](docs/demo.md) — `scripts/demo.py` walks the demo workflow and checks each step
+- [Runbook](docs/runbook.md) — failed runs, incidents, backfills, common API errors
 - [Architecture decisions](docs/adr/)
 - [Week 1 acceptance cases](docs/acceptance/week-01-local-platform-and-fixtures.md)
 - [Progress notes](docs/progress/)
 - [Synthetic source data](packages/fixtures/README.md)
 
 ## Getting started
+
+The [setup guide](docs/setup.md) has both paths: a quick start that needs only
+Python and Node (API on SQLite, files kept in memory), and the full Compose stack.
+After seeding, `python scripts/demo.py --token <engineer token>` runs the
+[demo](docs/demo.md) end to end.
 
 The local services (PostgreSQL, MinIO, Redis, Airflow) run with Docker Compose; see
 [infra/compose/README.md](infra/compose/README.md). Sample source data comes from the

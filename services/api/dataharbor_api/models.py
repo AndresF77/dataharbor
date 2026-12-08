@@ -686,6 +686,73 @@ class IncidentRun(Base):
     )
 
 
+class SummaryStatus(str, enum.Enum):
+    DRAFT = "draft"
+    ACCEPTED = "accepted"
+    DISMISSED = "dismissed"
+    FAILED = "failed"
+
+
+class IncidentSummaryDraft(Base):
+    """A model-written run summary of an incident, kept as a draft for a person to review.
+
+    `evidence` is the numbered, redacted evidence the model was given and
+    `evidence_sha256` its digest; `headline`/`points` cite evidence ids only.
+    A reply that failed the checks is kept as `failed` with its reason codes
+    (never its text) so token use stays accounted for. Accepting or
+    dismissing a draft is the only change after it is written.
+    """
+
+    __tablename__ = "incident_summaries"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({_values(SummaryStatus)})", name="status_valid"),
+        CheckConstraint(
+            "(status = 'failed') = (headline IS NULL)", name="headline_unless_failed"
+        ),
+        CheckConstraint("(status = 'failed') = (points IS NULL)", name="points_unless_failed"),
+        CheckConstraint(
+            "(status = 'failed') = (error_codes IS NOT NULL)", name="error_codes_iff_failed"
+        ),
+        CheckConstraint(
+            "(status IN ('accepted', 'dismissed')) = (reviewed_at IS NOT NULL)",
+            name="reviewed_iff_reviewed_at",
+        ),
+        CheckConstraint("length(evidence_sha256) = 64", name="evidence_sha256_length"),
+        CheckConstraint("input_tokens >= 0 AND output_tokens >= 0", name="tokens_non_negative"),
+        CheckConstraint("incident_version >= 1", name="incident_version_positive"),
+        Index("ix_incident_summaries_incident", "incident_id", "created_at"),
+        Index("ix_incident_summaries_workspace_created", "workspace_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="CASCADE")
+    )
+    incident_version: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    model_name: Mapped[str] = mapped_column(String(100))
+    model_version: Mapped[str] = mapped_column(String(50))
+    prompt_version: Mapped[str] = mapped_column(String(50))
+    evidence: Mapped[list] = mapped_column(JSON)
+    evidence_sha256: Mapped[str] = mapped_column(String(64))
+    headline: Mapped[dict | None] = mapped_column(JSON)
+    points: Mapped[list | None] = mapped_column(JSON)
+    error_codes: Mapped[list | None] = mapped_column(JSON)
+    input_tokens: Mapped[int] = mapped_column(Integer)
+    output_tokens: Mapped[int] = mapped_column(Integer)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reviewed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class BackfillStatus(str, enum.Enum):
     PREVIEWED = "previewed"
     STARTED = "started"

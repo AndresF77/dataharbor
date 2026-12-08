@@ -158,7 +158,7 @@ def _match(session: Session, workspace_id: uuid.UUID, graph: ManifestGraph) -> l
                 select(Dataset.name, Dataset.id).where(
                     Dataset.workspace_id == workspace_id, Dataset.name.in_(names)
                 )
-            ).all()
+            ).tuples().all()
         )
     return [
         {

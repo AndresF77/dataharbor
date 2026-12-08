@@ -25,6 +25,16 @@ class Settings(BaseSettings):
     minio_secret_key: str = Field(default="change-me-minio", repr=False)
     landing_bucket: str = Field(default="dataharbor-landing-local", min_length=3, max_length=63)
     max_landing_bytes: int = Field(default=50 * 1024 * 1024, ge=1024, le=512 * 1024 * 1024)
+    summary_model: str = Field(
+        default="mock",
+        pattern=r"^(mock|off)$",
+        description="Incident run summaries: `mock` (deterministic, offline) or `off`",
+    )
+    summary_daily_token_budget: int = Field(
+        default=50_000,
+        ge=0,
+        description="Model tokens a workspace may spend on run summaries per UTC day",
+    )
 
 
 @lru_cache

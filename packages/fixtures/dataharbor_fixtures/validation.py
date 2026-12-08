@@ -83,7 +83,7 @@ def validate(files: dict[str, bytes]) -> list[Finding]:
             if row["email"].rsplit("@", 1)[-1] not in EMAIL_DOMAINS:
                 findings.append(Finding("fictional_email", path, row["customer_id"]))
 
-    order_ids: set[str] = set()
+    order_ids: set[str | None] = set()
     for path, header, rows in by_source("orders"):
         schema_ok = header == ORDER_COLUMNS
         if not schema_ok:
@@ -98,7 +98,7 @@ def validate(files: dict[str, bytes]) -> list[Finding]:
             if schema_ok and not _positive_amount(row["amount"]):
                 findings.append(Finding("amount_format", path, order_id))
 
-    payment_ids: set[str] = set()
+    payment_ids: set[str | None] = set()
     for path, _header, rows in by_source("payments"):
         for row in rows:
             payment_id = row.get("payment_id")

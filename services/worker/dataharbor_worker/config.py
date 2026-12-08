@@ -1,6 +1,7 @@
 """Worker settings from DATAHARBOR_* environment variables."""
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,8 +24,9 @@ class WorkerConfig:
     timeout_seconds: float = 30.0
 
     @classmethod
-    def from_env(cls, env: dict[str, str] | None = None) -> "WorkerConfig":
-        env = os.environ if env is None else env
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "WorkerConfig":
+        if env is None:
+            env = os.environ
         missing = [name for name in REQUIRED if not env.get(name, "").strip()]
         if missing:
             raise ConfigError(f"Set {', '.join(missing)} (see services/worker/README.md)")

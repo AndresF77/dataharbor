@@ -33,6 +33,26 @@ jobs:
       - name: Ruff (settings in ruff.toml)
         run: ruff check --output-format=github .
 
+  typecheck:
+    name: Python typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            services/api/pyproject.toml
+            services/worker/pyproject.toml
+            packages/fixtures/pyproject.toml
+      - name: Install
+        # Installed so mypy sees the real FastAPI, SQLAlchemy and pydantic types.
+        run: pip install -e services/api -e 'services/worker[warehouse]' -e packages/fixtures mypy==1.15.0
+      - name: mypy (settings in mypy.ini)
+        run: mypy
+
   api:
     name: API tests
     runs-on: ubuntu-24.04
@@ -162,6 +182,54 @@ jobs:
         run: pip install -e . pytest==8.3.4
       - name: Test
         run: python -m pytest -q
+
+  demo:
+    name: Demo walkthrough
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # SQLite and the in-memory object store: the demo needs no services.
+      DATAHARBOR_DATABASE_URL: sqlite:///${{ github.workspace }}/demo.db
+      DATAHARBOR_OBJECT_STORE: memory
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            services/api/pyproject.toml
+            services/worker/pyproject.toml
+      - name: Install
+        run: pip install -e services/api -e 'services/worker[dbt]' -e packages/fixtures
+      - name: Parse the dbt project for lineage
+        working-directory: services/worker/dbt
+        env:
+          DATAHARBOR_WAREHOUSE_USER: unused
+          DATAHARBOR_WAREHOUSE_PASSWORD: unused
+        run: dbt parse --profiles-dir .
+      - name: Migrate, seed and start the API
+        working-directory: services/api
+        run: |
+          alembic upgrade head
+          python -m dataharbor_api.seed > "$RUNNER_TEMP/seed.txt"
+          nohup uvicorn dataharbor_api.main:create_app --factory --port 8000 > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8000/health/ready && break; sleep 1; done
+      - name: Run the demo twice
+        run: |
+          DATAHARBOR_API_TOKEN=$(awk '$1 == "engineer" {print $3}' "$RUNNER_TEMP/seed.txt")
+          export DATAHARBOR_API_TOKEN
+          for attempt in 1 2; do
+            echo "::group::demo run $attempt"
+            python scripts/demo.py --work-dir "$RUNNER_TEMP/fixtures" \
+              --dbt-manifest services/worker/dbt/target/manifest.json
+            echo "::endgroup::"
+          done
+      - name: The API log holds no token
+        run: |
+          awk 'NR > 1 {print $3}' "$RUNNER_TEMP/seed.txt" | while read -r token; do
+            if grep -qF "$token" "$RUNNER_TEMP/api.log"; then echo "token found in API log"; exit 1; fi
+          done
 
   web:
     name: Web typecheck, test and build

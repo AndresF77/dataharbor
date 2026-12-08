@@ -16,6 +16,8 @@ _STATUS_CODES = {
     409: "conflict",
     413: "payload_too_large",
     422: "validation_failed",
+    429: "too_many_requests",
+    502: "bad_gateway",
     503: "unavailable",
 }
 

@@ -76,9 +76,12 @@ def _schema_version(metadata: dict) -> int:
 
 
 def _override(entry: dict) -> object:
-    meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
-    config = entry.get("config") if isinstance(entry.get("config"), dict) else {}
-    config_meta = config.get("meta") if isinstance(config.get("meta"), dict) else {}
+    meta = entry.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    config = entry.get("config")
+    config = config if isinstance(config, dict) else {}
+    config_meta = config.get("meta")
+    config_meta = config_meta if isinstance(config_meta, dict) else {}
     return meta.get("dataharbor_dataset", config_meta.get("dataharbor_dataset"))
 
 
