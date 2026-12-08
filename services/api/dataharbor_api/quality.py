@@ -401,6 +401,7 @@ def run_quality_checks(
                 IngestionContract.version == landed.contract_version,
             )
         )
+        assert contract is not None, "files land only under an existing contract version"
         spec = spec_of(contract)
         try:
             data = store.get(landed.object_key)

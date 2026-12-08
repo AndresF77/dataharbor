@@ -113,7 +113,7 @@ class CheckSpec(BaseModel):
         if column_type not in RANGE_TYPES:
             return [f"value_range needs an integer, decimal, date or timestamp column, "
                     f"{self.columns[0]} is {column_type.value}"]
-        bounds = []
+        bounds: list[Any] = []
         for label, raw in (("min", self.min), ("max", self.max)):
             if raw is None:
                 bounds.append(None)
@@ -153,8 +153,8 @@ def parse_typed(column_type: ColumnType, value: Any) -> Any:
         if column_type is ColumnType.DATE:
             return date.fromisoformat(text)
         if column_type is ColumnType.TIMESTAMP:
-            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-            return parsed if parsed.tzinfo is not None else None
+            moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            return moment if moment.tzinfo is not None else None
     except (ValueError, InvalidOperation):
         return None
     return None
@@ -227,7 +227,8 @@ class _Runner:
     def __init__(self, spec: CheckSpec, contract: ContractSpec) -> None:
         self.spec = spec
         self.outcome = CheckOutcome(passed=True)
-        self.column = spec.columns[0] if spec.columns else None
+        # "" is never a column name, so checks without columns read no value.
+        self.column = spec.columns[0] if spec.columns else ""
         self.seen: set[tuple[str, ...]] = set()
         self.accepted = set(spec.values or [])
         self.low = self.high = None

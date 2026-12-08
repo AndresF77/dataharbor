@@ -241,8 +241,10 @@ def evaluate(
     for dataset, rule in pairs:
         if rule.signal == FreshnessSignal.LANDED_FILE.value:
             last_at, last_day = landed.get(dataset.id, (None, None))
-        else:
+        elif rule.pipeline_id is not None:
             last_at, last_day = runs.get(rule.pipeline_id, (None, None))
+        else:
+            last_at, last_day = None, None
         status, age = classify(
             Thresholds(rule.warn_after_minutes, rule.error_after_minutes), last_at, now
         )

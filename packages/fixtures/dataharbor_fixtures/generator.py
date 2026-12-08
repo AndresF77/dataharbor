@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 FIXTURE_VERSION = "1.0.0"
 DEFAULT_SEED = 1042
@@ -174,7 +175,8 @@ def _build_clean(opts: Options) -> list[SourceFile]:
         end_of_day = midnight + timedelta(days=1, seconds=-1)
         offsets = sorted(rng.randrange(86400) for _ in range(rng.randint(*ORDERS_PER_DAY)))
 
-        orders, payments = [], []
+        orders: list[dict[str, Any]] = []
+        payments: list[dict[str, Any]] = []
         for n, offset in enumerate(offsets, start=1):
             ordered_at = midnight + timedelta(seconds=offset)
             product, price_cents = rng.choice(products)
@@ -241,7 +243,7 @@ def _apply_defects(opts: Options, files: list[SourceFile]) -> list[dict]:
     for kind, (day_index, source, check) in DEFECTS.items():
         target = by_key[(source, dates[day_index])]
         ids = [row[target.id_field] for row in target.rows]
-        entry = {"type": kind, "file": target.path, "check": check, "scope": "records"}
+        entry: dict[str, Any] = {"type": kind, "file": target.path, "check": check, "scope": "records"}
 
         if kind == "duplicate_order_id":
             picked = sorted(rng.sample(range(len(target.rows)), 2))

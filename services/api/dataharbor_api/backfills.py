@@ -292,7 +292,9 @@ def _deciding_run(runs: list[PipelineRun]) -> PipelineRun | None:
     return max(runs, key=lambda r: (_naive(r.finished_at), str(r.id)))
 
 
-def _naive(value: datetime) -> datetime:
+def _naive(value: datetime | None) -> datetime:
+    if value is None:  # only running runs have no finish time
+        return datetime.min
     return value.replace(tzinfo=None) if value.tzinfo is not None else value
 
 
@@ -343,7 +345,7 @@ def _build_plan(
                     LandedFile.business_date <= dates[-1],
                 )
                 .group_by(LandedFile.business_date)
-            ).all()
+            ).tuples().all()
         )
 
     plan = []
@@ -375,8 +377,9 @@ def _build_plan(
 
 def _written_datasets(session: Session, pipeline: Pipeline) -> list[uuid.UUID]:
     """Datasets the pipeline's runs have reported a task for (observed, not guessed)."""
-    return list(
-        session.scalars(
+    return [
+        dataset_id
+        for dataset_id in session.scalars(
             select(PipelineRunTask.dataset_id)
             .join(PipelineRun, PipelineRun.id == PipelineRunTask.run_id)
             .join(Dataset, Dataset.id == PipelineRunTask.dataset_id)
@@ -385,8 +388,9 @@ def _written_datasets(session: Session, pipeline: Pipeline) -> list[uuid.UUID]:
                 Dataset.workspace_id == pipeline.workspace_id,
             )
             .distinct()
-        ).all()
-    )
+        )
+        if dataset_id is not None
+    ]
 
 
 def _affected(
@@ -713,6 +717,7 @@ def start_backfill(
     pipeline = session.scalar(
         select(Pipeline).where(Pipeline.id == row.pipeline_id).with_for_update()
     )
+    assert pipeline is not None, "backfills reference their pipeline by foreign key"
     row = _load_backfill(session, access.workspace.id, backfill_id, lock=True)
 
     if body.plan_sha256 != row.plan_sha256:

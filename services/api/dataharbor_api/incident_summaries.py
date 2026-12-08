@@ -185,7 +185,7 @@ def _out(row: IncidentSummaryDraft, incident: Incident) -> SummaryOut:
         incident_id=row.incident_id,
         incident_reference=reference(incident.number),
         status=SummaryStatus(row.status),
-        headline=row.headline,
+        headline=StatementOut.model_validate(row.headline) if row.headline is not None else None,
         points=row.points,
         error_codes=row.error_codes,
         evidence=row.evidence,

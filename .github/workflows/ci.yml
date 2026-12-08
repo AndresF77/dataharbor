@@ -33,6 +33,26 @@ jobs:
       - name: Ruff (settings in ruff.toml)
         run: ruff check --output-format=github .
 
+  typecheck:
+    name: Python typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            services/api/pyproject.toml
+            services/worker/pyproject.toml
+            packages/fixtures/pyproject.toml
+      - name: Install
+        # Installed so mypy sees the real FastAPI, SQLAlchemy and pydantic types.
+        run: pip install -e services/api -e 'services/worker[warehouse]' -e packages/fixtures mypy==1.15.0
+      - name: mypy (settings in mypy.ini)
+        run: mypy
+
   api:
     name: API tests
     runs-on: ubuntu-24.04
