@@ -109,12 +109,20 @@ dataharbor/
 
 ## Documentation
 
+- [Setup guide](docs/setup.md) — quick start without Docker, full Compose stack, checks
+- [Demo script](docs/demo.md) — `scripts/demo.py` walks the demo workflow and checks each step
+- [Runbook](docs/runbook.md) — failed runs, incidents, backfills, common API errors
 - [Architecture decisions](docs/adr/)
 - [Week 1 acceptance cases](docs/acceptance/week-01-local-platform-and-fixtures.md)
 - [Progress notes](docs/progress/)
 - [Synthetic source data](packages/fixtures/README.md)
 
 ## Getting started
+
+The [setup guide](docs/setup.md) has both paths: a quick start that needs only
+Python and Node (API on SQLite, files kept in memory), and the full Compose stack.
+After seeding, `python scripts/demo.py --token <engineer token>` runs the
+[demo](docs/demo.md) end to end.
 
 The local services (PostgreSQL, MinIO, Redis, Airflow) run with Docker Compose; see
 [infra/compose/README.md](infra/compose/README.md). Sample source data comes from the
