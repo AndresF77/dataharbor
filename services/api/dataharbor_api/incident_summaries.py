@@ -7,8 +7,9 @@ checked result as a `draft`:
 - The same evidence already summarised by the same model and prompt, as a
   draft or accepted summary → that row again (`200`,
   `Idempotent-Replayed: true`); no tokens are spent.
-- No model configured or the model is down → `503` `model_unavailable`,
-  nothing stored.
+- No model configured, the model is down or its client raises anything
+  (timeout, refused connection, bug) → `503` `model_unavailable`, nothing
+  stored; the log carries the exception class only.
 - The workspace's tokens for the UTC day would go over
   `summary_daily_token_budget` → `429` `budget_exceeded`, nothing stored.
 - A reply that is not strict JSON, has the wrong shape, cites unknown
@@ -299,10 +300,13 @@ def create_summary(
 
     try:
         reply = model.summarize(summary_request)
-    except ModelUnavailable:
+    except Exception as error:  # any adapter failure means "unavailable"
+        # Timeouts, refused connections or a broken client all leave nothing stored;
+        # only the exception class is logged (its text may quote the evidence).
         logger.warning(
-            "summary model unavailable workspace=%s incident=%s model=%s",
+            "summary model unavailable workspace=%s incident=%s model=%s error=%s",
             access.workspace.id, incident.id, model.name,
+            "unavailable" if isinstance(error, ModelUnavailable) else type(error).__name__,
         )
         raise ApiError(
             503, "The summary model is unavailable; try again later",

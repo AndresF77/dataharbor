@@ -315,7 +315,7 @@ cites.
 | Checked reply | `201` `draft` with `headline`, `points`, `evidence`, `model`, `prompt_version`, token counts |
 | Same evidence, model and prompt as a draft/accepted summary | `200`, `Idempotent-Replayed: true`, that summary; no model call |
 | Reply refused | `502` `model_output_invalid`, `details.codes` (`invalid_json`, `invalid_shape`, `unknown_citation`, `duplicate_citation`, `uncited_number`, `output_too_large`) and `summary_id`; stored as `failed` with codes only |
-| No model (`DATAHARBOR_SUMMARY_MODEL=off`) or the model is down | `503` `model_unavailable`, nothing stored |
+| No model (`DATAHARBOR_SUMMARY_MODEL=off`), the model is down or its client raises (timeout, refused connection, bug) | `503` `model_unavailable`, nothing stored, no budget spent; the log names the exception class only |
 | The workspace's tokens for today (UTC) would pass `DATAHARBOR_SUMMARY_DAILY_TOKEN_BUDGET` (default 50000) | `429` `budget_exceeded` with `used` and `budget` |
 
 `DATAHARBOR_SUMMARY_MODEL=mock` (default) is a deterministic model that needs
