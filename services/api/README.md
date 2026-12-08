@@ -60,6 +60,9 @@ export DATAHARBOR_DATABASE_URL=postgresql+psycopg://dataharbor:<POSTGRES_PASSWOR
 | `POST …/runs/{run_id}/finish` | Close the run as `succeeded` or `failed` (engineer+); a failure opens or joins the pipeline's incident |
 | `GET /v1/workspaces/{id}/incidents` | Failure incidents, newest first; repeatable `status`, `pipeline_id`, `limit` 1–200, `cursor` (viewer+) |
 | `GET /v1/workspaces/{id}/incidents/{incident_id}` | One incident with its failed runs and their failed tasks (viewer+) |
+| `POST /v1/workspaces/{id}/incidents/{incident_id}/summaries` | Draft a cited run summary of the incident (engineer+) |
+| `GET /v1/workspaces/{id}/incidents/{incident_id}/summaries[/{summary_id}]` | The incident's summaries, newest first, or one (viewer+) |
+| `POST …/summaries/{summary_id}/review` | Accept or dismiss a draft (engineer+) |
 | `POST /v1/workspaces/{id}/backfills/preview` | Preview a backfill of a pipeline's business dates and store it as `BF-<n>` (engineer+); nothing runs; optional `Idempotency-Key` |
 | `GET /v1/workspaces/{id}/backfills`, `GET …/backfills/{backfill_id}` | Backfill previews, newest first (`pipeline_id`, `limit` 1–200, `cursor`), or one with its plan (viewer+) |
 | `GET /v1/workspaces/{id}/datasets/{dataset_id}/freshness-rule` | The dataset's freshness rule (viewer+) |
@@ -290,6 +293,37 @@ current `status` and `current_version`. Viewers get `403`, other workspaces
 `200` and seven `stale_version`, and a resolve racing a new failure either
 wins (the failure opens `INC-2`) or is refused as stale — the failure is
 counted once either way.
+
+## Run summaries
+
+`POST …/incidents/{id}/summaries` asks a model for a short summary of the
+incident and keeps it as a **draft** for review
+([ADR 0005](../../docs/adr/0005-cited-run-summaries.md)). The API first builds
+numbered evidence: `E1` the incident, then each failed run (newest business
+date first, at most 20) followed by its failed tasks (at most 10 per run).
+Secrets and email addresses in error summaries and task messages are
+redacted and each text is bounded to 500 characters; the evidence and its
+`evidence_sha256` are stored with the summary.
+
+The reply must be JSON `{"headline": {text, citations}, "points": [{text,
+citations}, …]}` (1–6 points, no other fields). Every statement cites 1–8
+existing evidence ids, and every number in it must appear in the evidence it
+cites.
+
+| Situation | Answer |
+|---|---|
+| Checked reply | `201` `draft` with `headline`, `points`, `evidence`, `model`, `prompt_version`, token counts |
+| Same evidence, model and prompt as a draft/accepted summary | `200`, `Idempotent-Replayed: true`, that summary; no model call |
+| Reply refused | `502` `model_output_invalid`, `details.codes` (`invalid_json`, `invalid_shape`, `unknown_citation`, `duplicate_citation`, `uncited_number`, `output_too_large`) and `summary_id`; stored as `failed` with codes only |
+| No model (`DATAHARBOR_SUMMARY_MODEL=off`) or the model is down | `503` `model_unavailable`, nothing stored |
+| The workspace's tokens for today (UTC) would pass `DATAHARBOR_SUMMARY_DAILY_TOKEN_BUDGET` (default 50000) | `429` `budget_exceeded` with `used` and `budget` |
+
+`DATAHARBOR_SUMMARY_MODEL=mock` (default) is a deterministic model that needs
+no network or key. `POST …/summaries/{sid}/review` `{"decision":
+"accept"|"dismiss"}` reviews a draft once (`409` `summary_not_draft`);
+`outdated` is true when the incident changed after the summary was written,
+and accepting such a draft is `409` `summary_outdated`. A summary changes no
+run or incident. Log lines carry ids, reason codes and token counts only.
 
 ## Backfills
 
